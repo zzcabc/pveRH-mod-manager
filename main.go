@@ -34,16 +34,21 @@ type ModFile struct {
 }
 
 var (
-	rootDir string
-	listen  string
-	baseURL string
+	rootDir      string
+	listen       string
+	baseURL      string
+	formatSource string
+	formatOutput string
+	formatJSON   bool
 )
 
 func main() {
 	flag.StringVar(&rootDir, "dir", ".", "Mod 文件根目录")
 	flag.StringVar(&listen, "listen", ":8443", "监听地址")
 	flag.StringVar(&baseURL, "url", "", "基础 URL (用于生成下载链接)")
-	formatAuthor := flag.String("format", "", "格式化指定作者的 mod 文件夹")
+	formatAuthor := flag.String("format", "", "整理指定作者的 MOD，all 表示全部已支持的作者")
+	flag.StringVar(&formatOutput, "out", "", "独立输出库，命令行整理默认使用源目录旁的 <目录名>-Formatted")
+	flag.BoolVar(&formatJSON, "json", false, "以 JSON 输出整理清单及文件哈希")
 	dryRun := flag.Bool("dry-run", false, "仅预览格式化操作，不实际执行")
 	flag.Parse()
 
@@ -52,13 +57,11 @@ func main() {
 		log.Fatalf("无法解析根目录: %v", err)
 	}
 	rootDir = absDir
+	formatSource = absDir
 
 	// CLI 格式化模式
 	if *formatAuthor != "" {
 		if *dryRun {
-			fmt.Printf("=== 预览模式 (-dry-run) ===\n")
-			fmt.Printf("根目录: %s\n", rootDir)
-			fmt.Printf("作者: %s\n\n", *formatAuthor)
 			if err := dryRunFormat(rootDir, *formatAuthor); err != nil {
 				log.Fatalf("预览失败: %v", err)
 			}
@@ -71,6 +74,15 @@ func main() {
 	}
 
 	// 服务器模式
+	if *dryRun || formatJSON {
+		log.Fatal("-dry-run 和 -json 需要与 -format=<作者或 all> 一起使用")
+	}
+	if formatOutput != "" {
+		_, rootDir, err = formatRoots(formatSource, formatOutput)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	http.HandleFunc("/api/versions", handleVersions)
 	http.HandleFunc("/api/mods", handleModsList)
 	http.HandleFunc("/api/formatpath", handleFormatPath)
@@ -78,7 +90,11 @@ func main() {
 	http.HandleFunc("/api/authors", handleAuthors)
 	http.Handle("/files/", http.StripPrefix("/files/", http.FileServer(http.Dir(rootDir))))
 
-	log.Printf("服务器启动于 http://localhost%s, 根目录: %s", listen, rootDir)
+	displayAddr := listen
+	if strings.HasPrefix(displayAddr, ":") {
+		displayAddr = "localhost" + displayAddr
+	}
+	log.Printf("服务器启动于 http://%s, 根目录: %s", displayAddr, rootDir)
 	if err := http.ListenAndServe(listen, nil); err != nil {
 		log.Fatalf("服务器启动失败: %v", err)
 	}
@@ -94,6 +110,8 @@ func handleVersions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	libraryLock.RLock()
+	defer libraryLock.RUnlock()
 	entries, err := os.ReadDir(rootDir)
 	if err != nil {
 		writeJSON(w, map[string]string{"error": err.Error()})
@@ -155,12 +173,17 @@ func handleFormatPath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := formatAuthorMods(rootDir, author); err != nil {
+	src := formatSource
+	if src == "" {
+		src = rootDir
+	}
+	report, err := runFormat(src, formatOutput, author, r.URL.Query().Get("dry_run") == "true")
+	if err != nil {
 		writeJSON(w, map[string]string{"status": "error", "message": err.Error()})
 		return
 	}
-
-	writeJSON(w, map[string]string{"status": "ok", "message": fmt.Sprintf("%s 格式化完成", author)})
+	report.Files = nil
+	writeJSON(w, map[string]any{"status": "ok", "message": fmt.Sprintf("%s 整理完成", author), "report": report})
 }
 
 func handlePathDownload(w http.ResponseWriter, r *http.Request) {
@@ -209,6 +232,8 @@ func handleAuthors(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	libraryLock.RLock()
+	defer libraryLock.RUnlock()
 	entries, err := os.ReadDir(rootDir)
 	if err != nil {
 		writeJSON(w, map[string]string{"error": err.Error()})
@@ -273,6 +298,8 @@ var frameworkDlls = map[string]bool{
 }
 
 func scanMods(dir, verFilter, authorFilter, typeFilter string) []ModInfo {
+	libraryLock.RLock()
+	defer libraryLock.RUnlock()
 	var mods []ModInfo
 
 	authorEntries, err := os.ReadDir(dir)
