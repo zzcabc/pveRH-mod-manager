@@ -8,7 +8,7 @@ import (
 func main() {
 	cfg, err := LoadConfig()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "加载配置失败: %v\n", err)
+		reportError(fmt.Sprintf("加载配置失败，请检查程序目录中的 config.json。\n%v", err))
 		os.Exit(1)
 	}
 
@@ -16,7 +16,7 @@ func main() {
 		len(cfg.GamePath), len(cfg.ModPath), cfg.ServerURL)
 
 	if err := StartServer(cfg); err != nil {
-		fmt.Fprintf(os.Stderr, "启动服务器失败: %v\n", err)
+		reportError(err.Error())
 		os.Exit(1)
 	}
 }

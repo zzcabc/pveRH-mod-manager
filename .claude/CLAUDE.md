@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-GO VERSION: 1.25.4
+GO VERSION: 1.27.4
 
 GO PATH: D:\JavaIDE\Go\bin
 

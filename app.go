@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os/exec"
-	"runtime"
+	"sync"
 )
 
 //go:embed frontend/*
@@ -19,56 +20,65 @@ var appCfg *Config
 
 // ===== 入口 =====
 
-// StartServer 启动 HTTP 服务器并打开浏览器
+// StartServer 先绑定本地端口，再在当前线程启动管理器界面。
 func StartServer(cfg *Config) error {
-	appCfg = cfg
-
 	// 前端静态文件
 	frontendFS, err := fs.Sub(frontend, "frontend")
 	if err != nil {
 		return fmt.Errorf("加载前端文件失败: %w", err)
 	}
-	http.Handle("/", http.FileServer(http.FS(frontendFS)))
+	mux := http.NewServeMux()
+	mux.Handle("/", http.FileServer(http.FS(frontendFS)))
+
+	// 写盘请求可以并行。退出时独占这把锁，等已经开始的写操作完成。
+	var writes sync.RWMutex
+	stopping := false
+	handleWrite := func(pattern string, handler http.HandlerFunc) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			writes.RLock()
+			defer writes.RUnlock()
+			if stopping {
+				writeError(w, "管理器正在退出", http.StatusServiceUnavailable)
+				return
+			}
+			handler(w, r)
+		})
+	}
 
 	// API 路由
-	http.HandleFunc("/api/config", handleConfig)
-	http.HandleFunc("/api/versions", handleVersions)
-	http.HandleFunc("/api/bepinex/check", handleCheckBepInEx)
-	http.HandleFunc("/api/bepinex/install", handleInstallBepInEx)
-	http.HandleFunc("/api/bepinex/uninstall", handleUninstallBepInEx)
-	http.HandleFunc("/api/mods/local", handleLocalMods)
-	http.HandleFunc("/api/mods/installed", handleInstalledMods)
-	http.HandleFunc("/api/mods/install", handleInstallMod)
-	http.HandleFunc("/api/mods/uninstall", handleUninstallMod)
-	http.HandleFunc("/api/mods/uninstall-all", handleUninstallAllMods)
-	http.HandleFunc("/api/modifier/find", handleFindModifier)
-	http.HandleFunc("/api/modifier/install", handleInstallModifier)
-	http.HandleFunc("/api/online/versions", handleOnlineVersions)
-	http.HandleFunc("/api/online/authors", handleOnlineAuthors)
-	http.HandleFunc("/api/online/mods", handleOnlineMods)
-	http.HandleFunc("/api/online/install", handleOnlineInstall)
-	http.HandleFunc("/api/open-dir", handleOpenDir)
-	http.HandleFunc("/api/select-folder", handleSelectFolder)
+	handleWrite("/api/config", handleConfig)
+	mux.HandleFunc("/api/versions", handleVersions)
+	mux.HandleFunc("/api/bepinex/check", handleCheckBepInEx)
+	handleWrite("/api/bepinex/install", handleInstallBepInEx)
+	handleWrite("/api/bepinex/uninstall", handleUninstallBepInEx)
+	mux.HandleFunc("/api/mods/local", handleLocalMods)
+	mux.HandleFunc("/api/mods/installed", handleInstalledMods)
+	handleWrite("/api/mods/install", handleInstallMod)
+	handleWrite("/api/mods/uninstall", handleUninstallMod)
+	handleWrite("/api/mods/uninstall-all", handleUninstallAllMods)
+	mux.HandleFunc("/api/modifier/find", handleFindModifier)
+	handleWrite("/api/modifier/install", handleInstallModifier)
+	mux.HandleFunc("/api/online/versions", handleOnlineVersions)
+	mux.HandleFunc("/api/online/authors", handleOnlineAuthors)
+	mux.HandleFunc("/api/online/mods", handleOnlineMods)
+	handleWrite("/api/online/install", handleOnlineInstall)
+	mux.HandleFunc("/api/open-dir", handleOpenDir)
+	mux.HandleFunc("/api/select-folder", handleSelectFolder)
 
-	addr := "127.0.0.1:19527"
-	go openBrowser("http://" + addr)
-
-	fmt.Printf("服务器启动: http://%s\n", addr)
-	return http.ListenAndServe(addr, nil)
-}
-
-// openBrowser 打开默认浏览器
-func openBrowser(url string) {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	case "darwin":
-		cmd = exec.Command("open", url)
-	default:
-		cmd = exec.Command("xdg-open", url)
+	server := &http.Server{Addr: "127.0.0.1:19527", Handler: mux}
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return fmt.Errorf("无法监听 %s，请检查管理器是否已启动或端口是否被占用。\n%w", server.Addr, err)
 	}
-	cmd.Start()
+	defer listener.Close()
+	appCfg = cfg
+	fmt.Printf("服务器启动: http://%s\n", server.Addr)
+	err = runDesktop(server, listener)
+	// 此时已关闭 HTTP 连接，读请求体不会卡住退出，但文件复制或下载可能仍在进行。
+	writes.Lock()
+	stopping = true
+	writes.Unlock()
+	return err
 }
 
 // ===== JSON 响应工具 =====
