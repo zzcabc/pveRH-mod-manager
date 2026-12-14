@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"pveRH-mod-manager/internal/modlib"
 )
 
 // ===== MOD 模型 =====
@@ -26,21 +28,8 @@ type LocalModItem struct {
 	Files       []string `json:"files,omitempty"` // 受管理包内相对 BepInEx 的文件路径
 }
 
-// ===== MOD 类别 =====
-
-var modCategories = []string{"植物MOD", "僵尸MOD", "皮肤MOD", "关卡", "其他"}
-
 // 已安装列表由安装记录和旧插件目录两部分组成，整个扫描期间不能切换磁盘状态。
 var modsMu sync.Mutex
-
-func isFrameworkDLL(name string) bool {
-	switch strings.ToLower(name) {
-	case "customizelib.bepinex.dll", "customizelib.bepinex.new.dll", "mengxilib.bepinex.dll",
-		"il2cppinterop.common.dll", "il2cppinterop.runtime.dll", "hengmingmodslib.dll":
-		return true
-	}
-	return false
-}
 
 // ===== 本地 MOD 扫描 =====
 
@@ -48,7 +37,7 @@ func isFrameworkDLL(name string) bool {
 // 返回按类别分组的映射
 func ScanLocalMods(modPath string, version string) (map[string][]LocalModItem, error) {
 	result := make(map[string][]LocalModItem)
-	for _, cat := range modCategories {
+	for _, cat := range modlib.LocalCategories() {
 		result[cat] = []LocalModItem{}
 	}
 
@@ -56,89 +45,44 @@ func ScanLocalMods(modPath string, version string) (map[string][]LocalModItem, e
 		return result, nil
 	}
 
-	authorDirs, err := os.ReadDir(modPath)
+	err := modlib.Local.WalkPackages(modPath, modlib.Filter{Version: version}, func(pkg modlib.Package) {
+		files, err := localPackageFiles(pkg.Path)
+		if err != nil {
+			fmt.Printf("[MOD] 跳过无法读取的包 %s: %v\n", pkg.Path, err)
+			return
+		}
+		if len(files) == 0 {
+			return
+		}
+		item := LocalModItem{
+			DirName:     pkg.Name,
+			DisplayName: ParseDisplayName(pkg.Name),
+			Author:      pkg.Author,
+			Version:     pkg.Version,
+			Category:    pkg.Category,
+			SourcePath:  pkg.Path,
+		}
+		item.PackageID = packageID(item)
+		for target := range files {
+			item.Files = append(item.Files, target)
+			if isPluginDLL(target) {
+				item.DllNames = append(item.DllNames, path.Base(target))
+			}
+		}
+		sort.Strings(item.Files)
+		// 列表用第一个 DLL 代表整个包，公共依赖排在实际插件之后。
+		sort.Slice(item.DllNames, func(i, j int) bool {
+			a, b := item.DllNames[i], item.DllNames[j]
+			aLib, bLib := modlib.Local.IsFrameworkDLL(a), modlib.Local.IsFrameworkDLL(b)
+			if aLib != bLib {
+				return !aLib
+			}
+			return a < b
+		})
+		result[pkg.Category] = append(result[pkg.Category], item)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("读取 MOD 目录失败: %w", err)
-	}
-
-	for _, authorDir := range authorDirs {
-		if !authorDir.IsDir() {
-			continue
-		}
-		author := authorDir.Name()
-		authorPath := filepath.Join(modPath, author)
-
-		verDirs, err := os.ReadDir(authorPath)
-		if err != nil {
-			continue
-		}
-
-		for _, verDir := range verDirs {
-			if !verDir.IsDir() {
-				continue
-			}
-
-			if !MatchVersionDir(verDir.Name(), version) {
-				continue
-			}
-
-			verPath := filepath.Join(authorPath, verDir.Name())
-			extractedVer := ExtractVersion(verDir.Name())
-
-			// 遍历类别目录
-			for _, cat := range modCategories {
-				catPath := filepath.Join(verPath, cat)
-				if !DirExists(catPath) {
-					continue
-				}
-
-				modDirs, err := os.ReadDir(catPath)
-				if err != nil {
-					continue
-				}
-
-				for _, modDir := range modDirs {
-					if !modDir.IsDir() {
-						continue
-					}
-
-					modPath := filepath.Join(catPath, modDir.Name())
-					files, err := localPackageFiles(modPath)
-					if err != nil {
-						fmt.Printf("[MOD] 跳过无法读取的包 %s: %v\n", modPath, err)
-						continue
-					}
-					if len(files) == 0 {
-						continue
-					}
-					item := LocalModItem{
-						DirName:     modDir.Name(),
-						DisplayName: ParseDisplayName(modDir.Name()),
-						Author:      author,
-						Version:     extractedVer,
-						Category:    cat,
-						SourcePath:  modPath,
-					}
-					item.PackageID = packageID(item)
-					for target := range files {
-						item.Files = append(item.Files, target)
-						if isPluginDLL(target) {
-							item.DllNames = append(item.DllNames, path.Base(target))
-						}
-					}
-					sort.Strings(item.Files)
-					// 列表用第一个 DLL 代表整个包，公共依赖排在实际插件之后。
-					sort.Slice(item.DllNames, func(i, j int) bool {
-						a, b := item.DllNames[i], item.DllNames[j]
-						if isFrameworkDLL(a) != isFrameworkDLL(b) {
-							return !isFrameworkDLL(a)
-						}
-						return a < b
-					})
-					result[cat] = append(result[cat], item)
-				}
-			}
-		}
 	}
 
 	// 排序每类列表
@@ -163,7 +107,7 @@ func ScanInstalledMods(gamePath string) (map[string][]LocalModItem, error) {
 
 func scanInstalled(gamePath string) (map[string][]LocalModItem, error) {
 	result := make(map[string][]LocalModItem)
-	for _, cat := range modCategories {
+	for _, cat := range modlib.LocalCategories() {
 		result[cat] = []LocalModItem{}
 	}
 	packages, err := managedPackages(gamePath)
@@ -188,7 +132,7 @@ func scanInstalled(gamePath string) (map[string][]LocalModItem, error) {
 			continue
 		}
 		if !entry.IsDir() {
-			if !strings.EqualFold(filepath.Ext(name), ".dll") || isFrameworkDLL(name) {
+			if !strings.EqualFold(filepath.Ext(name), ".dll") || modlib.Local.IsFrameworkDLL(name) {
 				continue
 			}
 			name = strings.TrimSuffix(name, filepath.Ext(name))

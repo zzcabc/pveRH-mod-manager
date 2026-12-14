@@ -11,27 +11,15 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"pveRH-mod-manager/internal/modlib"
 )
 
 // ===== 服务器返回模型 =====
 
-// ServerModInfo 服务器返回的 MOD 信息
-type ServerModInfo struct {
-	GameVer  string    `json:"game_ver"`
-	Author   string    `json:"author"`
-	ModType  string    `json:"mod_type"`
-	NameCN   string    `json:"name_cn"`
-	NameEN   string    `json:"name_en"`
-	FileName string    `json:"file_name"`
-	URL      string    `json:"url"`
-	Files    []ModFile `json:"files,omitempty"`
-}
-
-type ModFile struct {
-	Path string `json:"path"`
-	URL  string `json:"url"`
-	Size int64  `json:"size"`
-}
+// ServerModInfo 沿用资源服务的字段，在管理器内补充安装映射方法。
+type ServerModInfo modlib.ModInfo
+type ModFile = modlib.ModFile
 
 func (info ServerModInfo) localItem() LocalModItem {
 	name := info.NameCN

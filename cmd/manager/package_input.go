@@ -6,6 +6,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"pveRH-mod-manager/internal/modlib"
 )
 
 func isPluginDLL(name string) bool {
@@ -65,18 +67,8 @@ func packageTargets(name string, paths []string) ([]string, error) {
 // 本地安装重新枚举源目录，页面传回的文件清单仅用于展示。
 func localPackageFiles(source string) (map[string]string, error) {
 	var paths []string
-	err := filepath.WalkDir(source, func(filename string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() || !entry.Type().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(source, filename)
-		if err != nil {
-			return err
-		}
-		paths = append(paths, filepath.ToSlash(rel))
+	err := modlib.WalkFiles(source, func(_ string, relative string, _ fs.DirEntry) error {
+		paths = append(paths, relative)
 		return nil
 	})
 	if err != nil {

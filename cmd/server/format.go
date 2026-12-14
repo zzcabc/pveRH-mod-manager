@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"pveRH-mod-manager/internal/archiveutil"
 )
 
 var formatters = map[string]func(*formatPlan) error{
@@ -109,7 +111,7 @@ func planAuthor(root, author string, report *formatReport) error {
 			}
 			continue
 		}
-		if !safeFormatPath(op.Source) || !safeFormatPath(op.Target) || op.Entry != "" && !safeFormatPath(op.Entry) {
+		if !archiveutil.ValidPath(op.Source) || !archiveutil.ValidPath(op.Target) || op.Entry != "" && !archiveutil.ValidPath(op.Entry) {
 			return fmt.Errorf("无效的整理路径 %q → %q", op.Source, op.Target)
 		}
 		selected[op.Source] = true

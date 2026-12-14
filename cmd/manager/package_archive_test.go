@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 func storeArchive(t *testing.T, entries ...[2]string) string {
@@ -31,6 +33,24 @@ func storeArchive(t *testing.T, entries ...[2]string) string {
 		t.Fatal(err)
 	}
 	return filename
+}
+
+func TestModifierGBKPaths(t *testing.T) {
+	game := t.TempDir()
+	gbk := func(name string) string {
+		encoded, err := simplifiedchinese.GBK.NewEncoder().String(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+	archive := storeArchive(t,
+		[2]string{gbk(`BepInEx\plugins\贴图\`), ""},
+		[2]string{gbk(`BepInEx\plugins\贴图\杨桃.png`), "skin"})
+	if err := InstallModifier(ModifierPack{SourcePath: archive}, game); err != nil {
+		t.Fatal(err)
+	}
+	storeCheck(t, filepath.Join(game, "BepInEx", "plugins", "贴图", "杨桃.png"), "skin")
 }
 
 func TestPackageArchiveSharedDependency(t *testing.T) {

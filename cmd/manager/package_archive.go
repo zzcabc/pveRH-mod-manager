@@ -10,6 +10,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"pveRH-mod-manager/internal/archiveutil"
 )
 
 func (idx *packageIndex) archiveConflict(file string) error {
@@ -23,14 +25,20 @@ func (idx *packageIndex) archiveConflict(file string) error {
 	return fmt.Errorf("文件 BepInEx/%s 与已安装的 MOD 冲突，请先移除 %s 再安装", file, strings.Join(names, "、"))
 }
 
+type archiveTarget struct {
+	name string
+	mode os.FileMode
+}
+
 // 共用的文件由框架或修改器继续使用。先逐个比对压缩包、安装记录、磁盘上的内容，
 // 遇到冲突时不写入任何 ZIP 条目。新归属仅在全部解压成功后随事务保存。
-func archiveTargets(files []*zip.File, tx *packageEdit) ([]string, error) {
-	targets := make([]string, len(files))
+func archiveTargets(files []*zip.File, tx *packageEdit) ([]archiveTarget, error) {
+	targets := make([]archiveTarget, len(files))
 	dirs := make(map[string]bool)
 	for i, f := range files {
-		name := path.Clean(strings.ReplaceAll(f.Name, "\\", "/"))
-		if name == "." && f.FileInfo().IsDir() {
+		entry, mode := archiveutil.ZIPEntry(f)
+		name := path.Clean(entry)
+		if name == "." && mode.IsDir() {
 			continue
 		}
 		top, rel, _ := strings.Cut(name, "/")
@@ -38,19 +46,19 @@ func archiveTargets(files []*zip.File, tx *packageEdit) ([]string, error) {
 		if !validPackagePath(name) || inBep && !validPackagePath(rel) {
 			return nil, fmt.Errorf("无效的解压路径 %q", f.Name)
 		}
-		targets[i] = name
+		targets[i] = archiveTarget{name: name, mode: mode}
 		if tx == nil || !inBep {
 			continue
 		}
 		key := strings.ToLower(rel)
-		if f.FileInfo().IsDir() {
+		if mode.IsDir() {
 			dirs[key] = true
 		}
 		record, ok := tx.index.Files[key]
 		if !ok {
 			continue
 		}
-		if f.FileInfo().IsDir() || record.Original != "" && record.Original != record.Hash {
+		if mode.IsDir() || record.Original != "" && record.Original != record.Hash {
 			return nil, tx.index.archiveConflict(record.Path) // 已有其他原件需要还原，不能让新工具接管。
 		}
 		current, err := tx.fileHash(record.Path)
@@ -75,9 +83,9 @@ func archiveTargets(files []*zip.File, tx *packageEdit) ([]string, error) {
 		record.Original = record.Hash
 		tx.index.Files[key] = record
 		if current != "" {
-			targets[i] = "" // 已经是工具所需的文件，避免重复截断写入。
+			targets[i].name = "" // 已经是工具所需的文件，避免重复截断写入。
 		} else {
-			targets[i] = "BepInEx/" + record.Path
+			targets[i].name = "BepInEx/" + record.Path
 		}
 	}
 	if tx != nil {
@@ -104,12 +112,12 @@ func extractArchive(dst string, files []*zip.File, tx *packageEdit) error {
 	}
 	defer root.Close()
 	for i, f := range files {
-		name := targets[i]
+		name, mode := targets[i].name, targets[i].mode
 		if name == "" {
 			continue
 		}
-		if f.FileInfo().IsDir() {
-			if err := root.MkdirAll(name, f.Mode().Perm()); err != nil {
+		if mode.IsDir() {
+			if err := root.MkdirAll(name, mode.Perm()); err != nil {
 				return fmt.Errorf("创建解压目录失败: %w", err)
 			}
 			continue
@@ -121,7 +129,7 @@ func extractArchive(dst string, files []*zip.File, tx *packageEdit) error {
 		if err != nil {
 			return fmt.Errorf("打开 zip 内文件失败: %w", err)
 		}
-		dstFile, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, f.Mode().Perm())
+		dstFile, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
 		if err != nil {
 			srcFile.Close()
 			return fmt.Errorf("创建解压文件失败: %w", err)

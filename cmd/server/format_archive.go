@@ -5,41 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
+
+	"pveRH-mod-manager/internal/archiveutil"
 
 	"github.com/nwaples/rardecode/v2"
-	"golang.org/x/text/encoding/simplifiedchinese"
 )
-
-// 路径在映射前先按文件名原样检查，不能让 Join 抹去归档中的上级路径。
-func safeFormatPath(name string) bool {
-	if name == "." || !fs.ValidPath(name) || strings.ContainsAny(name, ":\\\x00") {
-		return false
-	}
-	for part := range strings.SplitSeq(name, "/") {
-		if strings.TrimRight(part, ". ") != part {
-			return false
-		}
-	}
-	_, err := filepath.Localize(name)
-	return err == nil
-}
-
-func decodeZipName(f *zip.File) string {
-	if utf8.ValidString(f.Name) || f.Flags&0x800 != 0 {
-		return f.Name
-	}
-	s, err := simplifiedchinese.GBK.NewDecoder().String(f.Name)
-	if err != nil || strings.ContainsRune(s, utf8.RuneError) {
-		return ""
-	}
-	return s
-}
 
 type archiveVisitor func(name string, open func() (io.ReadCloser, error)) error
 
@@ -47,8 +21,9 @@ type archiveVisitor func(name string, open func() (io.ReadCloser, error)) error
 func visitArchive(file string, visit archiveVisitor) error {
 	seen := make(map[string]bool)
 	next := func(name string, open func() (io.ReadCloser, error)) error {
-		name = strings.TrimPrefix(strings.ReplaceAll(name, "\\", "/"), "./")
-		if !safeFormatPath(name) || seen[name] {
+		// 在 Join 前检查原有层级，避免折叠掉归档中的上级路径。
+		name = strings.TrimPrefix(name, "./")
+		if !archiveutil.ValidPath(name) || seen[name] {
 			return fmt.Errorf("归档条目路径无效或重复 %q", name)
 		}
 		seen[name] = true
@@ -78,7 +53,8 @@ func visitArchive(file string, visit archiveVisitor) error {
 			if h.LinkType != 0 || h.Encrypted {
 				return fmt.Errorf("不支持链接或加密 RAR 条目 %q", h.Name)
 			}
-			if err := next(h.Name, func() (io.ReadCloser, error) { return io.NopCloser(r), nil }); err != nil {
+			name := strings.ReplaceAll(h.Name, "\\", "/")
+			if err := next(name, func() (io.ReadCloser, error) { return io.NopCloser(r), nil }); err != nil {
 				return err
 			}
 		}
@@ -89,13 +65,14 @@ func visitArchive(file string, visit archiveVisitor) error {
 	}
 	defer z.Close()
 	for _, f := range z.File {
-		if f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "\\") {
+		name, mode := archiveutil.ZIPEntry(f)
+		if mode.IsDir() {
 			continue
 		}
-		if !f.Mode().IsRegular() {
+		if !mode.IsRegular() {
 			return fmt.Errorf("不支持非常规 ZIP 条目 %q", f.Name)
 		}
-		if err := next(decodeZipName(f), f.Open); err != nil {
+		if err := next(name, f.Open); err != nil {
 			return err
 		}
 	}
@@ -106,7 +83,7 @@ func (p *formatPlan) archive(src string) ([]string, error) {
 	if names, ok := p.entries[src]; ok {
 		return names, nil
 	}
-	if !safeFormatPath(src) {
+	if !archiveutil.ValidPath(src) {
 		return nil, fmt.Errorf("无效源路径 %q", src)
 	}
 	var names []string

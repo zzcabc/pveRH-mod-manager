@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"pveRH-mod-manager/internal/modlib"
 )
 
 // ===== 修改器模型 =====
@@ -26,83 +28,37 @@ func FindModifier(modPath string, version string) (*ModifierPack, error) {
 		return nil, fmt.Errorf("MOD 目录不存在: %s", modPath)
 	}
 
-	authorDirs, err := os.ReadDir(modPath)
+	dirs, err := modlib.Local.VersionDirs(modPath, "")
 	if err != nil {
 		return nil, fmt.Errorf("读取 MOD 目录失败: %w", err)
 	}
-
-	for _, authorDir := range authorDirs {
-		if !authorDir.IsDir() {
+	for _, dir := range dirs {
+		if !modlib.Local.MatchesVersion(dir.Version, version) {
 			continue
 		}
-		author := authorDir.Name()
-		authorPath := filepath.Join(modPath, author)
-
-		verDirs, err := os.ReadDir(authorPath)
+		parent := filepath.Join(dir.Path, modlib.ModifierCategory)
+		entries, err := os.ReadDir(parent)
 		if err != nil {
 			continue
 		}
-
-		for _, verDir := range verDirs {
-			if !verDir.IsDir() {
-				continue
-			}
-
-			if !MatchVersionDir(verDir.Name(), version) {
-				continue
-			}
-
-			verPath := filepath.Join(authorPath, verDir.Name())
-			modifierDir := filepath.Join(verPath, "修改器")
-			if !DirExists(modifierDir) {
-				continue
-			}
-
-			// 遍历修改器子目录
-			modifierSubDirs, err := os.ReadDir(modifierDir)
-			if err != nil {
-				continue
-			}
-
-			for _, subDir := range modifierSubDirs {
-				if !subDir.IsDir() {
-					// 也可能直接在修改器目录下有 zip
-					if strings.HasSuffix(strings.ToLower(subDir.Name()), ".zip") {
-						zipPath := filepath.Join(modifierDir, subDir.Name())
-						if matchModifierZip(subDir.Name(), version) {
-							return &ModifierPack{
-								FileName:   subDir.Name(),
-								Version:    version,
-								Author:     author,
-								SourcePath: zipPath,
-							}, nil
-						}
-					}
-					continue
-				}
-
-				// 在子目录中查找 zip
-				subPath := filepath.Join(modifierDir, subDir.Name())
-				files, err := os.ReadDir(subPath)
+		for _, entry := range entries {
+			// 兼容修改器直属 ZIP 和子目录中的 ZIP，按原目录顺序选取首个匹配项。
+			folder, files := parent, []os.DirEntry{entry}
+			if entry.IsDir() {
+				folder = filepath.Join(parent, entry.Name())
+				files, err = os.ReadDir(folder)
 				if err != nil {
 					continue
 				}
-
-				for _, f := range files {
-					if f.IsDir() {
-						continue
-					}
-					if !strings.HasSuffix(strings.ToLower(f.Name()), ".zip") {
-						continue
-					}
-					if matchModifierZip(f.Name(), version) {
-						return &ModifierPack{
-							FileName:   f.Name(),
-							Version:    version,
-							Author:     author,
-							SourcePath: filepath.Join(subPath, f.Name()),
-						}, nil
-					}
+			}
+			for _, file := range files {
+				if !file.IsDir() && strings.HasSuffix(strings.ToLower(file.Name()), ".zip") && matchModifierZip(file.Name(), version) {
+					return &ModifierPack{
+						FileName:   file.Name(),
+						Version:    version,
+						Author:     dir.Author,
+						SourcePath: filepath.Join(folder, file.Name()),
+					}, nil
 				}
 			}
 		}
@@ -119,43 +75,27 @@ func FindAllModifiers(modPath string) []ModifierPack {
 		return packs
 	}
 
-	authorDirs, _ := os.ReadDir(modPath)
-	for _, authorDir := range authorDirs {
-		if !authorDir.IsDir() {
+	dirs, _ := modlib.Local.VersionDirs(modPath, "")
+	for _, dir := range dirs {
+		modifierDir := filepath.Join(dir.Path, modlib.ModifierCategory)
+		if !DirExists(modifierDir) {
 			continue
 		}
-		author := authorDir.Name()
-		authorPath := filepath.Join(modPath, author)
-
-		verDirs, _ := os.ReadDir(authorPath)
-		for _, verDir := range verDirs {
-			if !verDir.IsDir() {
-				continue
-			}
-			ver := ExtractVersion(verDir.Name())
-			verPath := filepath.Join(authorPath, verDir.Name())
-			modifierDir := filepath.Join(verPath, "修改器")
-			if !DirExists(modifierDir) {
-				continue
-			}
-
-			// 递归查找 zip
-			filepath.Walk(modifierDir, func(path string, info os.FileInfo, err error) error {
-				if err != nil || info.IsDir() {
-					return nil
-				}
-				if strings.HasSuffix(strings.ToLower(info.Name()), ".zip") &&
-					matchModifierZip(info.Name(), ver) {
-					packs = append(packs, ModifierPack{
-						FileName:   info.Name(),
-						Version:    ver,
-						Author:     author,
-						SourcePath: path,
-					})
-				}
+		// 搜索全部修改器时保留任意深度的子目录。
+		filepath.Walk(modifierDir, func(path string, info os.FileInfo, err error) error {
+			if err != nil || info.IsDir() {
 				return nil
-			})
-		}
+			}
+			if strings.HasSuffix(strings.ToLower(info.Name()), ".zip") && matchModifierZip(info.Name(), dir.Version) {
+				packs = append(packs, ModifierPack{
+					FileName:   info.Name(),
+					Version:    dir.Version,
+					Author:     dir.Author,
+					SourcePath: path,
+				})
+			}
+			return nil
+		})
 	}
 
 	return packs

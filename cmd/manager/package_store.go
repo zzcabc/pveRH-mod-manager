@@ -13,6 +13,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"pveRH-mod-manager/internal/archiveutil"
+	"pveRH-mod-manager/internal/modlib"
 )
 
 const (
@@ -53,19 +56,8 @@ func (idx packageIndex) checksum() string {
 
 // 所有路径以 BepInEx 为根。包内文件与管理器自己的记录不能互相覆盖。
 func validPackagePath(name string) bool {
-	if _, err := filepath.Localize(name); err != nil || strings.ContainsAny(name, ":\\\x00") {
-		return false
-	}
 	first, _, _ := strings.Cut(name, "/")
-	if strings.EqualFold(first, packageStoreDir) {
-		return false
-	}
-	for part := range strings.SplitSeq(name, "/") {
-		if strings.TrimRight(part, ". ") != part {
-			return false
-		}
-	}
-	return true
+	return !strings.EqualFold(first, packageStoreDir) && archiveutil.ValidPath(name)
 }
 
 func loadPackageIndex(root *os.Root) (*packageIndex, error) {
@@ -125,18 +117,10 @@ func installedPackage(gamePath string, item LocalModItem) LocalModItem {
 	item.DllNames = nil
 	mainFile, priority := item.Files[0], 0
 	for _, name := range item.Files {
-		if !strings.HasPrefix(strings.ToLower(name), "plugins/") {
-			continue
-		}
-		rank := 1
-		if strings.EqualFold(path.Ext(name), ".dll") {
-			rank = 2
+		if isPluginDLL(name) {
 			item.DllNames = append(item.DllNames, path.Base(name))
-			if !isFrameworkDLL(path.Base(name)) {
-				rank = 3
-			}
 		}
-		if rank > priority {
+		if rank := modlib.Local.PrimaryPriority(name, false); rank > priority {
 			mainFile, priority = name, rank
 		}
 	}

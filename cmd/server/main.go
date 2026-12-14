@@ -8,30 +8,15 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"pveRH-mod-manager/internal/modlib"
 )
 
-// ModInfo 表示一个 mod 的元信息
-type ModInfo struct {
-	GameVer  string    `json:"game_ver"`
-	Author   string    `json:"author"`
-	ModType  string    `json:"mod_type"`
-	NameCN   string    `json:"name_cn"`
-	NameEN   string    `json:"name_en"`
-	FileName string    `json:"file_name"`
-	URL      string    `json:"url"`
-	Files    []ModFile `json:"files,omitempty"`
-}
-
-// ModFile 描述包内的一个文件。Path 相对 MOD 目录，始终使用正斜杠。
-type ModFile struct {
-	Path string `json:"path"`
-	URL  string `json:"url"`
-	Size int64  `json:"size"`
-}
+type ModInfo = modlib.ModInfo
+type ModFile = modlib.ModFile
 
 var (
 	rootDir      string
@@ -112,38 +97,11 @@ func handleVersions(w http.ResponseWriter, r *http.Request) {
 
 	libraryLock.RLock()
 	defer libraryLock.RUnlock()
-	entries, err := os.ReadDir(rootDir)
+	versions, err := modlib.Server.Versions(rootDir)
 	if err != nil {
 		writeJSON(w, map[string]string{"error": err.Error()})
 		return
 	}
-
-	versionSet := make(map[string]bool)
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		authorDir := filepath.Join(rootDir, entry.Name())
-		subEntries, err := os.ReadDir(authorDir)
-		if err != nil {
-			continue
-		}
-		for _, sub := range subEntries {
-			if !sub.IsDir() {
-				continue
-			}
-			ver := authorVersion(entry.Name(), sub.Name())
-			if ver != "" {
-				versionSet[ver] = true
-			}
-		}
-	}
-
-	versions := make([]string, 0, len(versionSet))
-	for v := range versionSet {
-		versions = append(versions, v)
-	}
-	sort.Strings(versions)
 	writeJSON(w, versions)
 }
 
@@ -234,19 +192,11 @@ func handleAuthors(w http.ResponseWriter, r *http.Request) {
 
 	libraryLock.RLock()
 	defer libraryLock.RUnlock()
-	entries, err := os.ReadDir(rootDir)
+	authors, err := modlib.Authors(rootDir)
 	if err != nil {
 		writeJSON(w, map[string]string{"error": err.Error()})
 		return
 	}
-
-	var authors []string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			authors = append(authors, entry.Name())
-		}
-	}
-	sort.Strings(authors)
 	writeJSON(w, authors)
 }
 
@@ -254,115 +204,22 @@ func handleAuthors(w http.ResponseWriter, r *http.Request) {
 // 文件扫描
 // ============================================================
 
-// 作者名和版本名均可含连字符。先移除完整作者前缀，再兼容旧命名和裸版本目录。
-func authorVersion(author, dirName string) string {
-	if version, ok := strings.CutPrefix(dirName, author+"-"); ok {
-		return version
-	}
-	return extractVersion(dirName)
-}
-
-func extractVersion(name string) string {
-	parts := strings.SplitN(name, "-", 2)
-	if len(parts) >= 2 {
-		return parts[len(parts)-1]
-	}
-	if len(name) > 0 && name[0] >= '0' && name[0] <= '9' {
-		return name
-	}
-	return ""
-}
-
-var modFileExts = map[string]bool{
-	".dll": true,
-	".zip": true,
-	".rar": true,
-	".exe": true,
-	".apk": true,
-}
-
-var frameworkDlls = map[string]bool{
-	"0harmony.dll":                     true,
-	"asmresolver.dll":                  true,
-	"bepinex.core.dll":                 true,
-	"bepinex.preloader.core.dll":       true,
-	"bepinex.unity.common.dll":         true,
-	"bepinex.unity.il2cpp.dll":         true,
-	"customizelib.bepinex.dll":         true,
-	"customizelib.bepinex.new.dll":     true,
-	"mengxilib.bepinex.dll":            true,
-	"il2cppinterop.common.dll":         true,
-	"il2cppinterop.generator.dll":      true,
-	"il2cppinterop.harmonysupport.dll": true,
-	"il2cppinterop.runtime.dll":        true,
-}
-
 func scanMods(dir, verFilter, authorFilter, typeFilter string) []ModInfo {
 	libraryLock.RLock()
 	defer libraryLock.RUnlock()
 	var mods []ModInfo
 
-	authorEntries, err := os.ReadDir(dir)
+	filter := modlib.Filter{Version: verFilter, Author: authorFilter, Category: typeFilter}
+	err := modlib.Server.WalkPackages(dir, filter, func(pkg modlib.Package) {
+		mod := ModInfo{
+			GameVer: pkg.Version, Author: pkg.Author, ModType: pkg.Category, NameCN: pkg.Name,
+		}
+		if collectPackage(dir, pkg.Path, &mod) {
+			mods = append(mods, mod)
+		}
+	})
 	if err != nil {
-		return mods
-	}
-
-	for _, authorEntry := range authorEntries {
-		if !authorEntry.IsDir() {
-			continue
-		}
-		author := authorEntry.Name()
-		if authorFilter != "" && author != authorFilter {
-			continue
-		}
-
-		authorDir := filepath.Join(dir, author)
-		verEntries, err := os.ReadDir(authorDir)
-		if err != nil {
-			continue
-		}
-
-		for _, verEntry := range verEntries {
-			if !verEntry.IsDir() {
-				continue
-			}
-			verDirName := verEntry.Name()
-			gameVer := authorVersion(author, verDirName)
-			if gameVer == "" {
-				continue
-			}
-			if verFilter != "" && gameVer != verFilter {
-				continue
-			}
-
-			verDir := filepath.Join(authorDir, verDirName)
-			categories, err := os.ReadDir(verDir)
-			if err != nil {
-				continue
-			}
-			for _, category := range categories {
-				if typeFilter != "" && category.Name() != typeFilter {
-					continue
-				}
-				parent := verDir
-				entries := []os.DirEntry{category} // 兼容版本目录直属文件
-				if category.IsDir() {
-					parent = filepath.Join(verDir, category.Name())
-					entries, err = os.ReadDir(parent)
-					if err != nil {
-						continue
-					}
-				}
-				for _, entry := range entries {
-					mod := ModInfo{
-						GameVer: gameVer, Author: author, ModType: category.Name(), NameCN: entry.Name(),
-					}
-					if collectPackage(dir, filepath.Join(parent, entry.Name()), &mod) {
-						mods = append(mods, mod)
-					}
-				}
-			}
-		}
+		return nil
 	}
 
 	sort.Slice(mods, func(i, j int) bool {
@@ -382,22 +239,12 @@ func scanMods(dir, verFilter, authorFilter, typeFilter string) []ModInfo {
 // 新客户端使用完整清单，因此框架依赖和附属资源不能从清单中过滤。
 func collectPackage(root, packagePath string, mod *ModInfo) bool {
 	best, bestDepth := 0, 0
-	err := filepath.WalkDir(packagePath, func(filename string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.Type().IsRegular() {
-			return nil
-		}
+	err := modlib.WalkFiles(packagePath, func(filename, relative string, entry os.DirEntry) error {
 		info, err := entry.Info()
 		if err != nil {
 			return err
 		}
 
-		relative, err := filepath.Rel(packagePath, filename)
-		if err != nil {
-			return err
-		}
 		if relative == "." { // 分类直属单文件
 			relative = entry.Name()
 		}
@@ -407,13 +254,13 @@ func collectPackage(root, packagePath string, mod *ModInfo) bool {
 		}
 		params := url.Values{"path": {filepath.ToSlash(dir)}, "name": {entry.Name()}}
 		file := ModFile{
-			Path: filepath.ToSlash(relative),
+			Path: relative,
 			URL:  strings.TrimRight(baseURL, "/") + "/api/path?" + params.Encode(),
 			Size: info.Size(),
 		}
 		mod.Files = append(mod.Files, file)
 
-		priority := primaryPriority(file.Path, mod.ModType == "皮肤MOD" && filename != packagePath)
+		priority := modlib.Server.PrimaryPriority(file.Path, mod.ModType == modlib.SkinCategory && filename != packagePath)
 		depth := strings.Count(file.Path, "/")
 		if priority > best || priority == best && depth < bestDepth {
 			best, bestDepth = priority, depth
@@ -423,33 +270,6 @@ func collectPackage(root, packagePath string, mod *ModInfo) bool {
 	})
 	// 读取中途失败时不发布残缺的包。
 	return err == nil && best > 0
-}
-
-func primaryPriority(relative string, skinAsset bool) int {
-	lower := strings.ToLower(relative)
-	if frameworkDlls[path.Base(lower)] || strings.Contains("/"+lower, "/bepinex/core/") ||
-		strings.HasPrefix(lower, "license/") || path.Base(lower) == "license" {
-		return 0
-	}
-	ext := path.Ext(lower)
-	if ext == ".dll" {
-		if strings.Contains("/"+lower, "/plugins/") {
-			return 4
-		}
-		return 3
-	}
-	if modFileExts[ext] {
-		return 2
-	}
-	// 皮肤包可能只有皮肤资源，不含可单独加载的 DLL。
-	if skinAsset {
-		switch ext {
-		case ".txt", ".md", ".pdf", ".url", ".ini", ".log":
-			return 0
-		}
-		return 1
-	}
-	return 0
 }
 
 // ============================================================
