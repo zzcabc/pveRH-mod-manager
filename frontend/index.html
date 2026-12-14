@@ -1,122 +1,154 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>PvZRH Mod Manager</title>
-<link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>植物大战僵尸融合版 MOD 管理器</title>
+  <link rel="icon" href="sprout.svg">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.js"></script>
 </head>
 <body>
 <div id="app">
-  <h1>🌻 植物大战僵尸融合版 Mod 管理器</h1>
-
-  <!-- 第1行：游戏目录 + 版本 -->
-  <div class="row">
-    <div class="field">
-      <label>游戏目录</label>
-      <select id="gamePath" onchange="onGamePathChange()"></select>
-      <button onclick="addGamePath()">+</button>
-    </div>
-    <div class="field">
-      <label>版本</label>
-      <select id="version" onchange="onVersionChange()"></select>
-    </div>
-  </div>
-
-  <!-- 第2行：MOD目录 + 服务器 -->
-  <div class="row">
-    <div class="field grow">
-      <label>MOD 目录</label>
-      <select id="modPath" onchange="onModPathChange()"></select>
-      <button onclick="addModPath()">+</button>
-    </div>
-    <div class="field grow">
-      <label>服务器地址</label>
-      <input type="text" id="serverUrl" onchange="onServerUrlChange()">
+  <header class="banner">
+    <img src="sprout.svg" alt="" width="88" height="90">
+    <h1><small>植物大战僵尸融合版</small>MOD 管理器</h1>
+  </header>
+  <div class="bar">
+    <nav aria-label="管理器">
+      <button data-view="local" aria-current="page"><svg class="icon"><use href="icons.svg#library"/></svg>本地 MOD</button>
+      <button data-view="online"><svg class="icon"><use href="icons.svg#cloud"/></svg>在线 MOD</button>
+      <button data-view="tools"><svg class="icon"><use href="icons.svg#tool"/></svg>游戏工具</button>
+      <button data-view="settings"><svg class="icon"><use href="icons.svg#settings"/></svg>设置</button>
+    </nav>
+    <div class="context">
+      <button id="framework" data-view="tools" title="管理 BepInEx">BepInEx <span id="bepinexStatus">检测中</span></button>
+      <label id="localVersion">本地版本<select id="version" aria-label="本地版本"></select></label>
+      <label id="onlineVersion" hidden>在线版本<select id="onlineVer" aria-label="在线版本"><option value="">全部版本</option></select></label>
     </div>
   </div>
-
-  <!-- 第3行：BepInEx -->
-  <div class="row">
-    <div class="field">
-      <label>BepInEx 状态</label>
-      <span id="bepinexStatus" class="status">检测中...</span>
-    </div>
-    <div class="field">
-      <button id="btnBepInEx" onclick="toggleBepInEx()">安装 BepInEx</button>
-    </div>
-  </div>
-
-  <!-- 第4行：修改器 -->
-  <div class="row">
-    <div class="field">
-      <button onclick="installModifier()">安装高数修改器</button>
-      <span id="modifierStatus"></span>
-    </div>
-  </div>
-
-  <!-- 第5行：打开目录 + 作者筛选 -->
-  <div class="row">
-    <button onclick="openDir(currentGamePath())">打开游戏目录</button>
-    <button onclick="openDir(currentModPath())">打开 MOD 目录</button>
-    <button onclick="openDir(currentGamePath() + '\\BepInEx\\plugins')">打开已安装目录</button>
-    <span style="flex:1"></span>
-    <div class="field">
-      <label>作者</label>
-      <select id="authorFilter" onchange="refreshMods()">
-        <option value="">全部作者</option>
-      </select>
-    </div>
-  </div>
-
-  <!-- 第6行：植物MOD -->
-  <div class="section">
-    <h2>🌱 植物 MOD</h2>
-    <div class="mod-row">
-      <div class="mod-col">
-        <h3>未安装 (<span id="plantUninstalledCount">0</span>)</h3>
-        <ul id="plantUninstalled" class="mod-list"></ul>
+  <main>
+    <section id="local" aria-label="本地 MOD">
+      <div class="toolbar">
+        <div class="categories" role="group" aria-label="分类">
+          <button data-category="" aria-pressed="true"><svg class="icon"><use href="icons.svg#grid"/></svg>全部 <span>0</span></button>
+          <button data-category="植物MOD" aria-pressed="false"><svg class="icon"><use href="icons.svg#leaf"/></svg>植物 <span>0</span></button>
+          <button data-category="僵尸MOD" aria-pressed="false"><svg class="icon"><use href="icons.svg#stone"/></svg>僵尸 <span>0</span></button>
+        </div>
+        <label class="search">
+          <svg class="icon"><use href="icons.svg#search"/></svg>
+          <input type="search" id="localSearch" aria-label="搜索本地 MOD" placeholder="搜索名称或文件名">
+        </label>
+        <select id="authorFilter" aria-label="本地作者"><option value="">全部作者</option></select>
+        <button class="square" id="refreshLocal" title="重新扫描本地 MOD" aria-label="重新扫描本地 MOD"><svg class="icon"><use href="icons.svg#refresh"/></svg></button>
       </div>
-      <div class="mod-col">
-        <h3>已安装 (<span id="plantInstalledCount">0</span>)</h3>
-        <ul id="plantInstalled" class="mod-list"></ul>
+      <p id="libraryWarning" role="status" hidden></p>
+      <div class="list-frame">
+        <div class="mod-head">
+          <span>MOD 名称</span><span class="kind">分类</span><span>作者</span>
+          <span class="ver" title="整包显示记录的版本，旧插件按本地同名文件推断">资源版本</span>
+          <select id="statusFilter" aria-label="安装状态">
+            <option value="">全部状态</option><option value="installed">已安装</option><option value="available">未安装</option>
+          </select>
+          <span>操作</span>
+        </div>
+        <ul id="localList" class="mod-list" aria-label="本地 MOD 列表"></ul>
       </div>
-    </div>
-  </div>
+    </section>
 
-  <!-- 第7行：僵尸MOD -->
-  <div class="section">
-    <h2>🧟 僵尸 MOD</h2>
-    <div class="mod-row">
-      <div class="mod-col">
-        <h3>未安装 (<span id="zombieUninstalledCount">0</span>)</h3>
-        <ul id="zombieUninstalled" class="mod-list"></ul>
+    <section id="online" aria-label="在线 MOD" hidden>
+      <div class="toolbar">
+        <label class="search">
+          <svg class="icon"><use href="icons.svg#search"/></svg>
+          <input type="search" id="onlineSearch" aria-label="搜索在线 MOD" placeholder="搜索在线 MOD 名称或文件名">
+        </label>
+        <select id="onlineType" aria-label="在线分类">
+          <option value="">全部分类</option><option value="植物MOD">植物 MOD</option><option value="僵尸MOD">僵尸 MOD</option>
+          <option value="皮肤MOD">皮肤 MOD</option><option value="关卡">关卡</option><option value="其他">其他</option>
+        </select>
+        <select id="onlineAuthor" aria-label="在线作者"><option value="">全部作者</option></select>
+        <button class="square" id="refreshOnline" title="刷新在线 MOD" aria-label="刷新在线 MOD"><svg class="icon"><use href="icons.svg#refresh"/></svg></button>
       </div>
-      <div class="mod-col">
-        <h3>已安装 (<span id="zombieInstalledCount">0</span>)</h3>
-        <ul id="zombieInstalled" class="mod-list"></ul>
+      <div class="list-frame">
+        <div class="mod-head">
+          <span>MOD 名称</span><span class="kind">分类</span><span>作者</span><span class="ver">版本</span>
+          <select id="onlineStatus" aria-label="在线安装状态">
+            <option value="">全部状态</option><option value="installed">已安装</option><option value="available">未安装</option>
+          </select>
+          <span>操作</span>
+        </div>
+        <ul id="onlineList" class="mod-list" aria-label="在线 MOD 列表"></ul>
       </div>
-    </div>
-  </div>
+    </section>
 
-  <!-- 第9行：在线MOD -->
-  <div class="section">
-    <h2>🌐 在线 MOD</h2>
-    <div class="row">
-      <select id="onlineVer" onchange="fetchOnlineMods()"></select>
-      <select id="onlineAuthor" onchange="fetchOnlineMods()">
-        <option value="">全部作者</option>
-      </select>
-      <select id="onlineType" onchange="fetchOnlineMods()">
-        <option value="">全部类型</option>
-        <option value="植物MOD">植物MOD</option>
-        <option value="僵尸MOD">僵尸MOD</option>
-      </select>
-    </div>
-    <ul id="onlineModList" class="mod-list"></ul>
-  </div>
+    <section id="tools" class="options" aria-labelledby="toolsTitle" hidden>
+      <h2 id="toolsTitle">游戏工具</h2>
+      <div class="option">
+        <svg class="icon"><use href="icons.svg#cube"/></svg>
+        <div><h3>BepInEx 框架</h3><p id="frameworkDetail"></p></div>
+        <button id="btnBepInEx" disabled>安装 BepInEx</button>
+      </div>
+      <div class="option">
+        <svg class="icon"><use href="icons.svg#sliders"/></svg>
+        <div><h3>高数修改器</h3><p id="modifierStatus"></p></div>
+        <button id="btnModifier" class="primary" disabled>安装高数修改器</button>
+      </div>
+      <button class="link" data-view="settings">管理游戏与 MOD 目录 <svg class="icon"><use href="icons.svg#external"/></svg></button>
+    </section>
+
+    <section id="settings" class="options" aria-labelledby="settingsTitle" hidden>
+      <h2 id="settingsTitle">目录与服务</h2>
+      <div class="option">
+        <div>
+          <h3><label for="gamePath">游戏目录</label></h3>
+          <p>选择游戏所在的文件夹，MOD 将安装到这个游戏中。</p>
+          <div class="fields">
+            <select id="gamePath"></select>
+            <button id="addGame"><svg class="icon"><use href="icons.svg#plus"/></svg>添加游戏目录</button>
+          </div>
+        </div>
+      </div>
+      <div class="option">
+        <div>
+          <h3><label for="modPath">MOD 目录</label></h3>
+          <p>选择包含各作者文件夹的资源库。</p>
+          <div class="fields">
+            <select id="modPath"></select>
+            <button id="addMod"><svg class="icon"><use href="icons.svg#plus"/></svg>添加 MOD 目录</button>
+          </div>
+        </div>
+      </div>
+      <form class="option" id="serverForm">
+        <div>
+          <h3><label for="serverUrl">服务器地址</label></h3>
+          <p>在线 MOD 列表和下载使用此地址。</p>
+          <div class="fields">
+            <input id="serverUrl" type="url" placeholder="http://127.0.0.1:19999" autocomplete="off" spellcheck="false">
+            <button class="primary">保存地址</button>
+          </div>
+        </div>
+      </form>
+    </section>
+  </main>
+  <footer>
+    <button id="openGame" class="link"><svg class="icon"><use href="icons.svg#folder"/></svg>游戏目录<span><bdi></bdi></span></button>
+    <button id="openMods" class="link"><svg class="icon"><use href="icons.svg#folder"/></svg>MOD 目录</button>
+    <button id="openPlugins" class="link"><svg class="icon"><use href="icons.svg#folder"/></svg>已安装目录</button>
+  </footer>
 </div>
 
-<script src="main.js"></script>
+<dialog aria-labelledby="dialogTitle" aria-describedby="dialogText">
+  <form method="dialog">
+    <h2 id="dialogTitle"></h2>
+    <p id="dialogText"></p>
+    <ul id="dialogFiles" aria-label="文件清单" tabindex="0" hidden></ul>
+    <input id="gameVersion" aria-label="游戏版本" placeholder="输入游戏版本，例如 3.7" pattern=".*\S.*">
+    <div class="actions">
+      <button id="cancel" type="button" autofocus>取消</button>
+      <button id="confirm" value="ok"></button>
+    </div>
+  </form>
+</dialog>
+<div id="notice" role="status" hidden></div>
 </body>
 </html>
