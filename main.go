@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -14,13 +16,21 @@ import (
 
 // ModInfo 表示一个 mod 的元信息
 type ModInfo struct {
-	GameVer  string `json:"game_ver"`
-	Author   string `json:"author"`
-	ModType  string `json:"mod_type"`
-	NameCN   string `json:"name_cn"`
-	NameEN   string `json:"name_en"`
-	FileName string `json:"file_name"`
-	URL      string `json:"url"`
+	GameVer  string    `json:"game_ver"`
+	Author   string    `json:"author"`
+	ModType  string    `json:"mod_type"`
+	NameCN   string    `json:"name_cn"`
+	NameEN   string    `json:"name_en"`
+	FileName string    `json:"file_name"`
+	URL      string    `json:"url"`
+	Files    []ModFile `json:"files,omitempty"`
+}
+
+// ModFile 描述包内的一个文件。Path 相对 MOD 目录，始终使用正斜杠。
+type ModFile struct {
+	Path string `json:"path"`
+	URL  string `json:"url"`
+	Size int64  `json:"size"`
 }
 
 var (
@@ -104,7 +114,7 @@ func handleVersions(w http.ResponseWriter, r *http.Request) {
 			if !sub.IsDir() {
 				continue
 			}
-			ver := extractVersion(sub.Name())
+			ver := authorVersion(entry.Name(), sub.Name())
 			if ver != "" {
 				versionSet[ver] = true
 			}
@@ -167,26 +177,30 @@ func handlePathDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fullPath := filepath.Join(rootDir, modPath)
-	if fileName != "" {
-		fullPath = filepath.Join(fullPath, fileName)
-	}
-
-	// 安全检查：禁止目录遍历
-	absRoot, _ := filepath.Abs(rootDir)
-	absPath, _ := filepath.Abs(fullPath)
-	if !strings.HasPrefix(absPath, absRoot) {
+	if !filepath.IsLocal(modPath) || (fileName != "" && !filepath.IsLocal(fileName)) {
 		http.Error(w, "禁止访问", http.StatusForbidden)
 		return
 	}
-
-	if info, err := os.Stat(fullPath); err != nil || info.IsDir() {
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		http.Error(w, "资源库不可用", http.StatusInternalServerError)
+		return
+	}
+	defer root.Close()
+	relative := filepath.Join(modPath, fileName)
+	info, err := root.Lstat(relative)
+	if err != nil || !info.Mode().IsRegular() {
 		http.Error(w, "文件不存在", http.StatusNotFound)
 		return
 	}
-
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filepath.Base(fullPath)))
-	http.ServeFile(w, r, fullPath)
+	file, err := root.Open(relative)
+	if err != nil {
+		http.Error(w, "无法打开文件", http.StatusNotFound)
+		return
+	}
+	defer file.Close()
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", info.Name()))
+	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
 }
 
 func handleAuthors(w http.ResponseWriter, r *http.Request) {
@@ -215,6 +229,14 @@ func handleAuthors(w http.ResponseWriter, r *http.Request) {
 // 文件扫描
 // ============================================================
 
+// 作者名和版本名均可含连字符。先移除完整作者前缀，再兼容旧命名和裸版本目录。
+func authorVersion(author, dirName string) string {
+	if version, ok := strings.CutPrefix(dirName, author+"-"); ok {
+		return version
+	}
+	return extractVersion(dirName)
+}
+
 func extractVersion(name string) string {
 	parts := strings.SplitN(name, "-", 2)
 	if len(parts) >= 2 {
@@ -242,6 +264,8 @@ var frameworkDlls = map[string]bool{
 	"bepinex.unity.common.dll":         true,
 	"bepinex.unity.il2cpp.dll":         true,
 	"customizelib.bepinex.dll":         true,
+	"customizelib.bepinex.new.dll":     true,
+	"mengxilib.bepinex.dll":            true,
 	"il2cppinterop.common.dll":         true,
 	"il2cppinterop.generator.dll":      true,
 	"il2cppinterop.harmonysupport.dll": true,
@@ -276,7 +300,7 @@ func scanMods(dir, verFilter, authorFilter, typeFilter string) []ModInfo {
 				continue
 			}
 			verDirName := verEntry.Name()
-			gameVer := extractVersion(verDirName)
+			gameVer := authorVersion(author, verDirName)
 			if gameVer == "" {
 				continue
 			}
@@ -285,66 +309,31 @@ func scanMods(dir, verFilter, authorFilter, typeFilter string) []ModInfo {
 			}
 
 			verDir := filepath.Join(authorDir, verDirName)
-			modBestFile := make(map[string]ModInfo)
-
-			filepath.Walk(verDir, func(path string, info os.FileInfo, err error) error {
-				if err != nil || info.IsDir() {
-					return nil
+			categories, err := os.ReadDir(verDir)
+			if err != nil {
+				continue
+			}
+			for _, category := range categories {
+				if typeFilter != "" && category.Name() != typeFilter {
+					continue
 				}
-
-				ext := strings.ToLower(filepath.Ext(info.Name()))
-				if !modFileExts[ext] {
-					return nil
-				}
-
-				lowerName := strings.ToLower(info.Name())
-				if frameworkDlls[lowerName] {
-					return nil
-				}
-
-				relPath, _ := filepath.Rel(verDir, path)
-				parts := strings.Split(filepath.ToSlash(relPath), "/")
-
-				var modType, nameCN string
-				fileName := info.Name()
-
-				if len(parts) >= 1 {
-					modType = parts[0]
-				}
-				if len(parts) >= 2 {
-					nameCN = parts[1]
-				}
-				if nameCN == "" {
-					nameCN = fileName
-				}
-
-				if typeFilter != "" && modType != typeFilter {
-					return nil
-				}
-
-				depth := len(parts)
-				key := modType + "/" + nameCN
-
-				existing, exists := modBestFile[key]
-				if !exists || depth < existing.depth() {
-					dirPath := fmt.Sprintf("%s/%s/%s", author, verDirName, modType)
-					if nameCN != "" && nameCN != fileName {
-						dirPath = dirPath + "/" + nameCN
-					}
-					modBestFile[key] = ModInfo{
-						GameVer:  gameVer,
-						Author:   author,
-						ModType:  modType,
-						NameCN:   nameCN,
-						FileName: fileName,
-						URL:      fmt.Sprintf("%s/api/path?path=%s&name=%s", baseURL, dirPath, fileName),
+				parent := verDir
+				entries := []os.DirEntry{category} // 兼容版本目录直属文件
+				if category.IsDir() {
+					parent = filepath.Join(verDir, category.Name())
+					entries, err = os.ReadDir(parent)
+					if err != nil {
+						continue
 					}
 				}
-				return nil
-			})
-
-			for _, m := range modBestFile {
-				mods = append(mods, m)
+				for _, entry := range entries {
+					mod := ModInfo{
+						GameVer: gameVer, Author: author, ModType: category.Name(), NameCN: entry.Name(),
+					}
+					if collectPackage(dir, filepath.Join(parent, entry.Name()), &mod) {
+						mods = append(mods, mod)
+					}
+				}
 			}
 		}
 	}
@@ -362,8 +351,78 @@ func scanMods(dir, verFilter, authorFilter, typeFilter string) []ModInfo {
 	return mods
 }
 
-func (m ModInfo) depth() int {
-	return strings.Count(m.URL, "/")
+// 包的边界是分类下的第一级。旧客户端通过顶层 URL 下载主文件，
+// 新客户端使用完整清单，因此框架依赖和附属资源不能从清单中过滤。
+func collectPackage(root, packagePath string, mod *ModInfo) bool {
+	best, bestDepth := 0, 0
+	err := filepath.WalkDir(packagePath, func(filename string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+
+		relative, err := filepath.Rel(packagePath, filename)
+		if err != nil {
+			return err
+		}
+		if relative == "." { // 分类直属单文件
+			relative = entry.Name()
+		}
+		dir, err := filepath.Rel(root, filepath.Dir(filename))
+		if err != nil {
+			return err
+		}
+		params := url.Values{"path": {filepath.ToSlash(dir)}, "name": {entry.Name()}}
+		file := ModFile{
+			Path: filepath.ToSlash(relative),
+			URL:  strings.TrimRight(baseURL, "/") + "/api/path?" + params.Encode(),
+			Size: info.Size(),
+		}
+		mod.Files = append(mod.Files, file)
+
+		priority := primaryPriority(file.Path, mod.ModType == "皮肤MOD" && filename != packagePath)
+		depth := strings.Count(file.Path, "/")
+		if priority > best || priority == best && depth < bestDepth {
+			best, bestDepth = priority, depth
+			mod.FileName, mod.URL = entry.Name(), file.URL
+		}
+		return nil
+	})
+	// 读取中途失败时不发布残缺的包。
+	return err == nil && best > 0
+}
+
+func primaryPriority(relative string, skinAsset bool) int {
+	lower := strings.ToLower(relative)
+	if frameworkDlls[path.Base(lower)] || strings.Contains("/"+lower, "/bepinex/core/") ||
+		strings.HasPrefix(lower, "license/") || path.Base(lower) == "license" {
+		return 0
+	}
+	ext := path.Ext(lower)
+	if ext == ".dll" {
+		if strings.Contains("/"+lower, "/plugins/") {
+			return 4
+		}
+		return 3
+	}
+	if modFileExts[ext] {
+		return 2
+	}
+	// 皮肤包可能只有皮肤资源，不含可单独加载的 DLL。
+	if skinAsset {
+		switch ext {
+		case ".txt", ".md", ".pdf", ".url", ".ini", ".log":
+			return 0
+		}
+		return 1
+	}
+	return 0
 }
 
 // ============================================================
