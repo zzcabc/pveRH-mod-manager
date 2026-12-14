@@ -2,17 +2,21 @@
 
 《植物大战僵尸融合版》Windows 桌面管理器。使用 Microsoft Edge WebView2 显示内嵌页面，管理 BepInEx 框架、植物和僵尸 MOD、修改器。
 
-[联合开发提示词](docs/项目提示词.md) · [项目约定](AGENTS.md) · [文档索引](docs/README.md) · [开发与联调](docs/07_integration_guide.md)
+同一 Go 1.27.4 模块 `pveRH-mod-manager` 还提供独立的 Windows 和 Linux 资源服务，用于按作者整理 MOD、查询和下载。两个程序分别构建和运行。
+
+[资源服务用法](docs/server/usage.md) · [开发提示词](docs/项目提示词.md) · [项目约定](AGENTS.md) · [文档索引](docs/README.md) · [开发与联调](docs/07_integration_guide.md)
 
 ![本地 MOD 列表，使用临时示例数据](docs/manager-preview.png)
 
 ## 快速开始
 
+### Windows 管理器
+
 Windows 需要安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。已有运行时的机器可直接双击新版 EXE。自行构建时在仓库根目录执行以下命令。
 
 ```powershell
 # 构建到独立目录
-go build -buildvcs=false -ldflags="-H=windowsgui" -o .\build\pveRH-mod-manager.exe .
+go build -buildvcs=false -ldflags="-H=windowsgui" -o .\build\pveRH-mod-manager.exe ./cmd/manager
 
 # 打开管理器窗口
 .\build\pveRH-mod-manager.exe
@@ -22,13 +26,29 @@ go build -buildvcs=false -ldflags="-H=windowsgui" -o .\build\pveRH-mod-manager.e
 
 启动时若提示端口占用，先确认是否已有管理器在运行。若提示缺少运行时，请安装或修复 WebView2 Runtime。WebView2 用户数据保存在 `%LOCALAPPDATA%\pveRH-mod-manager\WebView2`，游戏配置保存在 EXE 旁。
 
-示例保留仓库根目录的旧 EXE。新版读取自身所在目录的 `config.json`，首次运行缺少该文件时会创建默认配置。沿用旧设置时，在首次启动前将原配置复制到新 EXE 旁。只使用本机样例时请看[临时联调环境](docs/07_integration_guide.md#准备临时环境)。
+上面的启动命令会使用 `build/config.json`。请保留现有配置、根目录跟踪的旧 EXE 及 `pveRH-mod-manager.exe~` 备份。新版读取自身所在目录的 `config.json`，首次运行缺少该文件时会创建默认配置。沿用旧设置时，在首次启动前将原配置复制到尚无配置的新 EXE 目录。只使用本机样例时请看[临时联调环境](docs/07_integration_guide.md#准备临时环境)。
 
 `-buildvcs=false` 省略 Git 版本信息。调试时去掉 `-ldflags="-H=windowsgui"` 可在终端查看日志。需要精简桌面构建产物时可使用以下命令。
 
 ```powershell
-go build -buildvcs=false -ldflags="-H=windowsgui -s -w" -o .\build\pveRH-mod-manager.exe .
+go build -buildvcs=false -ldflags="-H=windowsgui -s -w" -o .\build\pveRH-mod-manager.exe ./cmd/manager
 ```
+
+### 独立资源服务
+
+在仓库根目录按目标平台选择一条构建命令。服务端无需安装 WebView2，也无需启动管理器。
+
+```powershell
+# Windows
+go build -buildvcs=false -o .\build\pveRH-mod-server.exe ./cmd/server
+```
+
+```sh
+# Linux
+go build -buildvcs=false -o ./build/pveRH-mod-server ./cmd/server
+```
+
+使用 `-dir <包含作者目录的标准库> -listen 127.0.0.1:19999` 启动服务。本机联调时在管理器「设置」中把服务器地址改为 `http://127.0.0.1:19999`。整理原始库、生成下载链接与服务端 API 见[服务端说明](docs/server/usage.md)。
 
 ## 使用管理器
 
@@ -51,39 +71,31 @@ go build -buildvcs=false -ldflags="-H=windowsgui -s -w" -o .\build\pveRH-mod-man
 
 ## 项目结构
 
-```
-├── main.go              # 入口
-├── app.go               # HTTP 服务器 + API
-├── desktop_windows.go   # WebView2 窗口、错误提示和关窗收尾
-├── desktop_other.go     # 非 Windows 平台保留原有浏览器入口
-├── config.go            # 配置读写 + 版本检测
-├── bepinex.go           # BepInEx 检测/安装/卸载
-├── mod.go               # 本地 MOD 扫描/安装/卸载
-├── modifier.go          # 修改器扫描/安装
-├── online.go            # 在线查询、整包暂存及长度检查
-├── package_input.go     # 本地和在线共用的目标路径规则
-├── package_store.go     # 安装清单、文件归属、原件恢复
-├── package_files.go     # 临时文件、备份与失败回滚
-├── package_archive.go   # 框架和修改器与 MOD 共用文件的处理
-├── utils.go             # 工具函数（解压、复制、文件夹选择器）
-├── gamefile.json        # 内嵌的框架文件清单，支持外部覆盖
-├── frontend/            # Web 前端（嵌入 exe）
-│   ├── index.html
-│   ├── catalog.js       # 匹配本地资源和已安装文件
-│   ├── main.js
-│   ├── *.svg            # 内嵌插画和图标
-│   └── style.css
-├── *_test.go            # 下载、安装、共享文件与移除回归测试
-├── tests/catalog.test.mjs  # 列表匹配与操作目标的回归测试
-└── docs/
-    ├── README.md
-    ├── 项目提示词.md
-    ├── 07_integration_guide.md
-    ├── 项目介绍.md
-    └── 设计理解.md
+[源码索引](docs/.project-map.md)按任务列出调用链和文件位置。
+
+```text
+├── go.mod                  # 两个入口共用的模块
+├── cmd/manager/            # 桌面窗口、本地 API、配置和安装记录
+├── cmd/server/             # HTTP 资源服务、CLI 整理和作者规则
+├── internal/modlib/        # MOD 清单、目录扫描与主文件识别
+├── internal/archiveutil/   # ZIP 条目名和相对路径处理
+├── assets.go               # 仅管理器引用的嵌入资源
+├── gamefile.json           # 框架文件清单，支持外部覆盖
+├── frontend/               # 内嵌页面、脚本、样式和插画
+├── tests/catalog.test.mjs  # 列表匹配与操作目标回归
+└── docs/                   # 开发指南与服务端作者映射
 ```
 
-## API 端点
+在仓库根目录运行回归检查。修改 `frontend/` 或内嵌清单后重新构建管理器。
+
+```powershell
+go test ./...
+node --check frontend/main.js
+node --check frontend/catalog.js
+node --test tests/catalog.test.mjs
+```
+
+## 管理器本地 API 端点
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -109,16 +121,16 @@ go build -buildvcs=false -ldflags="-H=windowsgui -s -w" -o .\build\pveRH-mod-man
 
 ## 配置文件
 
-首次运行自动生成 `config.json`，游戏和 MOD 目录数组默认为空。下例展示添加目录后的配置。`server_url` 可在页面上修改，`download_path` 当前未用于在线安装。
+首次运行自动生成 `config.json`，游戏和 MOD 目录数组默认为空。下例展示添加演示目录、连接本机资源服务后的配置。`server_url` 可在页面上修改，缺省或为空时回填 `https://pvzrh.zhaocheng.cc:8443`。`download_path` 当前未用于在线安装。
 
 ```json
 {
   "game_path": [
-    {"path": "D:\\Game\\植物大战僵尸融合版3.7Mod", "version": "3.7"}
+    {"path": "D:\\PvZRH-Demo\\game", "version": "3.7"}
   ],
-  "mod_path": ["D:\\Game\\PVERH-MOD"],
+  "mod_path": ["D:\\PvZRH-Demo\\library"],
   "download_path": "",
-  "server_url": "https://pvzrh.zhaocheng.cc:8443"
+  "server_url": "http://127.0.0.1:19999"
 }
 ```
 
@@ -126,4 +138,4 @@ go build -buildvcs=false -ldflags="-H=windowsgui -s -w" -o .\build\pveRH-mod-man
 
 - 构建使用 Go 1.27.4 或更高版本。Windows 窗口使用 [go-webview2](https://github.com/jchv/go-webview2)，无需 CGO。
 - Windows 上用 WebView2 Runtime 渲染页面，文件夹选择器使用 PowerShell。
-- 构建时需要仓库中的 `gamefile.json`。运行时优先读取 EXE 目录和当前工作目录中的外部清单，找不到可读文件时使用内嵌副本。
+- 构建管理器时需要仓库中的 `gamefile.json`。运行时优先读取 EXE 目录和当前工作目录中的外部清单，找不到可读文件时使用内嵌副本。

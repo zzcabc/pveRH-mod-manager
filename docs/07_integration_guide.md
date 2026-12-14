@@ -29,10 +29,12 @@ flowchart LR
 
 ### 代码入口
 
-- 管理器从 `main.go` 进入 `LoadConfig` 和 `StartServer`。绑定 `127.0.0.1:19527` 成功后，`desktop_windows.go` 在主线程创建 WebView2 窗口，HTTP 服务在独立 goroutine 运行。页面和 18 个本地 API 同源。
-- 资源服务从 `main.go` 解析参数。指定 `-format` 时执行 CLI 后退出，其他情况下启动 HTTP，默认监听 `:8443`。
+以下未带目录的 Go 文件分别位于 `cmd/manager/` 与 `cmd/server/`。同一 Go 模块通过 `internal/modlib` 共用清单和扫描逻辑，通过 `internal/archiveutil` 处理 ZIP 条目名与路径。
+
+- 管理器从 `cmd/manager/main.go` 进入 `LoadConfig` 和 `StartServer`。绑定 `127.0.0.1:19527` 成功后，`desktop_windows.go` 在主线程创建 WebView2 窗口，HTTP 服务在独立 goroutine 运行。页面和 18 个本地 API 同源。
+- 资源服务从 `cmd/server/main.go` 解析参数。指定 `-format` 时执行 CLI 后退出，其他情况下启动 HTTP，默认监听 `:8443`。
 - `-url` 只控制生成的下载地址。`http.ListenAndServe` 提供 HTTP，本机联调填写 `http://127.0.0.1:19999`。
-- 前端在编译时嵌入管理器。修改 `frontend/` 后重新构建并重启，再检查窗口加载的页面。WebView2 用户数据位于 `%LOCALAPPDATA%\pveRH-mod-manager\WebView2`。
+- 根目录 `assets.go` 在编译时嵌入前端和 `gamefile.json`，仅管理器使用。修改 `frontend/` 后重新构建并重启，再检查窗口加载的页面。WebView2 用户数据位于 `%LOCALAPPDATA%\pveRH-mod-manager\WebView2`。
 
 ## 磁盘与接口约定
 
@@ -64,12 +66,13 @@ library/
 
 | 场景 | 管理器本地 | 资源服务 |
 | --- | --- | --- |
-| 版本来源 | `DetectVersions` 汇总所有已配置的 MOD 根目录 | `handleVersions` 扫描当前 `-dir` |
+| 版本来源 | `DetectVersions` 汇总所有已配置的 MOD 根目录 | `handleVersions` 扫描服务库（传入 `-out` 时读取输出库） |
 | 版本提取 | 识别 `作者-3.7`、`3.6.1` 和 `作者-通用` 等格式 | 优先去掉完整的 `作者-` 前缀，旧格式回退到连字符或裸版本解析 |
+| 分类来源 | `LocalCategories` 列出可安装分类，修改器另行查询 | 按实际分类目录扫描，兼容版本直属文件（分类取文件名） |
 | 查询 3.7 | 当前所选库中的 3.7 加通用 | `ver=3.7` 精确匹配 3.7 |
 | 不指定版本 | 本地列表接口要求传入 `version` | 省略 `ver` 时不过滤版本 |
 
-需要兼容旧目录时，分别查看管理器 `config.go` 和服务端 `main.go`。版本下拉框有某个选项，只说明扫描范围内有该版本。
+需要兼容旧目录时，查看 `internal/modlib` 的解析逻辑和两个入口的匹配方式。版本下拉框有某个选项，只说明扫描范围内有该版本。
 
 ### WebView2 页面、本地服务和资源服务
 
@@ -87,7 +90,7 @@ library/
 
 ### 条目和请求体
 
-服务端 `main.go` 的 `ModInfo` 和管理器 `online.go` 的 `ServerModInfo` 共享下列 JSON 字段。管理器的在线列表接口额外返回 `package_id`，有有效清单时还会返回相对 `BepInEx/` 的 `install_paths`。
+`internal/modlib` 的 `ModInfo` 和 `ModFile` 定义下列 JSON 字段。管理器的在线列表接口额外返回 `package_id`，有有效清单时还会返回相对 `BepInEx/` 的 `install_paths`。
 
 | 字段 | 来源和使用方式 |
 | --- | --- |
@@ -117,15 +120,13 @@ library/
 
 ## 准备临时环境
 
-使用 Windows 上的 PowerShell 7 和 Go 1.27.4 或更高版本。管理器需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。下方脚本检查和列表单元测试使用 Node.js 24，无需安装前端依赖。两个仓库同级，先在管理器根目录打开终端 A。
+使用 Windows 上的 PowerShell 7 和 Go 1.27.4 或更高版本。管理器需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。下方脚本检查和列表单元测试使用 Node.js 24，无需安装前端依赖。在本仓库根目录打开终端 A。
 
-如果终端找不到 `go`，先将本机 Go 的 `bin` 目录加入当前会话的 `Path`。本次验证使用 `$env:Path = 'D:\JavaIDE\Go\bin;' + $env:Path`，其他机器按安装位置替换。
+如果终端找不到 `go`，先将本机 Go 的 `bin` 目录加入当前会话的 `Path`。本机示例为 `$env:Path = 'D:\JavaIDE\Go\bin;' + $env:Path`，其他机器按安装位置替换。
 
-下列命令创建独立的临时目录。记录打印出的 `$demo` 路径，稍后终端 B 要用。管理器仓库根目录的 EXE 已由 Git 跟踪，示例不会写入它。
+下列命令创建独立的临时目录。记录打印出的 `$demo` 路径，稍后终端 B 要用。不要覆盖根目录的旧 EXE、`pveRH-mod-manager.exe~`、`config.json` 或 `build/config.json`。`E:\Game\MOD`、`E:\Game\MOD-Formatted` 与 `D:\Downloads\PVERH-MOD-BACKUP` 只读，所有写入均在临时目录进行。
 
 ```powershell
-$managerRoot = (Get-Location).Path
-$serverRoot = Join-Path (Split-Path -Parent $managerRoot) 'pveRH-mod-server'
 $demo = Join-Path $env:TEMP ('pvzrh-guide-' + [guid]::NewGuid().ToString('N'))
 $library = Join-Path $demo 'library'
 $game = Join-Path $demo 'game'
@@ -134,16 +135,15 @@ $managerExe = Join-Path $demo 'pveRH-mod-manager.exe'
 New-Item -ItemType Directory -Path $library, $game | Out-Null
 $demo
 go version
-go -C $managerRoot test ./...
-go -C $serverRoot test ./...
-go -C $managerRoot build -buildvcs=false -ldflags="-H=windowsgui" -o $managerExe .
-go -C $serverRoot build -buildvcs=false -o $serverExe .
+go test ./...
+go build -buildvcs=false -ldflags="-H=windowsgui" -o $managerExe ./cmd/manager
+go build -buildvcs=false -o $serverExe ./cmd/server
 node --check frontend/main.js
 node --check frontend/catalog.js
 node --test tests/catalog.test.mjs
 ```
 
-两仓库均有 Go 回归测试。用 `go test -count=1 -v ./...` 查看执行和跳过的用例。若本机 Git 报 `detected dubious ownership`，直接构建可能出现 `error obtaining VCS status: exit status 128`。上面的 `-buildvcs=false` 省略本地 Git 版本信息，不修改 Git 配置。
+根目录的 Go 测试覆盖两个入口。Linux 构建见[服务端说明](server/usage.md#构建环境)。用 `go test -count=1 -v ./...` 查看执行和跳过的用例。若本机 Git 报 `detected dubious ownership`，直接构建可能出现 `error obtaining VCS status: exit status 128`。上面的 `-buildvcs=false` 省略本地 Git 版本信息，不修改 Git 配置。
 
 ### 生成三条样例
 
@@ -180,7 +180,7 @@ $zip = Join-Path $plants '(金银钻)杨桃.zip'
 Compress-Archive -LiteralPath $source -DestinationPath $zip
 Set-Content -LiteralPath (Join-Path $raw '慕容梧萱/3.7/使用教程.txt') -Value 'demo'
 $before = (Get-FileHash -LiteralPath $zip).Hash
-& $serverExe -dir $raw -out $formatted -format=慕容梧萱 -dry-run
+& $serverExe -dir $raw -out $formatted -format=慕容梧萱 -dry-run -json
 $before -eq (Get-FileHash -LiteralPath $zip).Hash
 Test-Path -LiteralPath $formatted
 ```
@@ -198,7 +198,7 @@ Test-Path -LiteralPath (Join-Path $formatted '慕容梧萱/配套资料')
 & $serverExe -dir $raw -out $formatted -format=all
 ```
 
-三次检查应依次返回 `True`、`True`、`False`。再次整理应显示新增 0 个文件、已存在且一致 1 个文件。原始 ZIP 保持不变。四位作者的排除项和包内依赖规则见同级服务端仓库的 `doc/README.md`。
+三次检查应依次返回 `True`、`True`、`False`。再次整理应显示新增 0 个文件、已存在且一致 1 个文件。原始 ZIP 保持不变。四位作者的排除项和包内依赖规则见[作者映射与验证](server/README.md)。
 
 ## 验证列表与下载
 
@@ -262,7 +262,7 @@ $actual = [uri]::new([uri]$base, $entry.url)
 
 上述三个样例的预期如下。
 
-| 检查 | 实测结果 | 对应实现 |
+| 检查 | 合并前实测结果 | 对应实现 |
 | --- | --- | --- |
 | 指定 `ver=3.7` | 在线 2 项，本地同版本 3 项 | 本地额外匹配 `通用` |
 | 省略在线版本 | 3 项 | `scanMods` 跳过版本过滤 |
@@ -405,7 +405,11 @@ sequenceDiagram
 | 修改器版本看似不匹配 | 先查版本目录，再查匹配函数对含 `PvZRHModfied` 文件名的兜底 | 管理器 `modifier.go` |
 | 外部清单没有生效 | 检查 EXE 目录、工作目录、内嵌清单的读取顺序和 JSON 格式 | 管理器 `config.go` |
 
-### 已验证范围
+### 单仓合并后的验证
+
+[单仓合并验收记录](superpowers/plans/2026-12-14-pvzrh-merge.md)列出了合并前后对比、Windows 和 Linux 运行验证、全库链接核对、旧安装记录和桌面操作的结果。下列历史记录供追溯早期问题时参考。
+
+### 合并前已验证范围
 
 - 2026-12-14 在 Windows、Go 1.27.4 和 PowerShell 7 上完成两个仓库的构建、测试入口检查及管理器脚本语法检查。
 - 四位作者的真实原始库共 7,941 个文件。排除 9 个独立目录后重跑，11,623 个目标文件全部复用，源文件 SHA-256 均未变化。临时样例也覆盖旧名慕容孤晴。
@@ -426,4 +430,4 @@ sequenceDiagram
 - [ ] 改文件操作时，核对成功、失败和重复执行后哪些文件仍在，哪些文件发生了变化。
 - [ ] 如有实际行为变化，更新对应示例和已验证范围，注明未覆盖的场景。
 
-[回到文档索引](README.md) · [双仓库源码索引](.project-map.md) · [联合开发提示词](项目提示词.md)
+[回到文档索引](README.md) · [源码索引](.project-map.md) · [开发提示词](项目提示词.md)

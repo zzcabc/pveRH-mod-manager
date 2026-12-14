@@ -2,16 +2,19 @@
 
 植物大战僵尸融合版 Mod 服务器，提供 mod 文件浏览、下载和文件夹格式化功能。
 
-[项目约定](AGENTS.md) · [作者映射与验证指南](doc/README.md) · [项目介绍](doc/项目介绍.md)
+[仓库首页](../../README.md) · [服务端约定](../../cmd/server/AGENTS.md) · [作者映射与验证指南](README.md) · [早期项目介绍](项目介绍.md)
 
 ## 快速启动
 
 以下为 PowerShell 示例。在仓库根目录编译，`-dir` 指向包含各作者子目录的资源库。服务默认监听 `:8443`，示例只监听本机。本地构建用 `-buildvcs=false` 省略 Git 版本信息。
 
 ```powershell
-go build -buildvcs=false -o .\build\pveRH-mod-server.exe .
-.\build\pveRH-mod-server.exe -dir 'E:\Game\MOD-Formatted' -listen 127.0.0.1:8443
+go build -buildvcs=false -o .\build\pveRH-mod-server.exe ./cmd/server
+# 将下方路径替换为包含作者目录的示例库，例如联调指南创建的 $library
+.\build\pveRH-mod-server.exe -dir 'D:\PvZRH-Demo\library' -listen 127.0.0.1:8443
 ```
+
+创建示例库参见[临时联调环境](../07_integration_guide.md#准备临时环境)。Linux 构建见[构建环境](#构建环境)。
 
 默认返回以 `/api/path` 开头的相对下载链接。需要绝对地址时可传 `-url https://pve.example.com`。程序本身提供 HTTP，`-url` 只影响生成的链接。
 
@@ -21,22 +24,24 @@ go build -buildvcs=false -o .\build\pveRH-mod-server.exe .
 
 整理时 `-dir` 指向下载的作者目录上一级，`-out` 指向独立的标准库。支持高数羽衫、林秋鲑鱼、慕容梧萱和梧萱梦汐，也兼容旧目录名慕容孤晴。源目录只读。首次发布先暂存整库，成功后再把新目录放到目标位置。
 
+以下命令在临时目录中演示整理。先运行[预览作者格式化](../07_integration_guide.md#预览作者格式化)准备 `$demo/raw`，或将 `$demo` 指向新的临时目录，在其 `raw/` 下放入作者样例。联调指南仅生成慕容梧萱的示例，补充其他作者前需先准备对应输入。保留 `E:\Game\MOD`、`E:\Game\MOD-Formatted` 和 `D:\Downloads\PVERH-MOD-BACKUP` 的只读状态。
+
 ```powershell
 $exe = '.\build\pveRH-mod-server.exe'
-$src = 'E:\Game\MOD'
-$dst = 'E:\Game\MOD-Formatted'
+$src = Join-Path $demo 'raw'
+$dst = Join-Path $demo 'formatted'
 
 # 只预览，不创建输出
-& $exe -dir $src -out $dst -format=all -dry-run
+& $exe -dir $src -out $dst -format=all -dry-run -json
 
 # 全部作者，记录每个文件的来源、目标、内容哈希
-& $exe -dir $src -out $dst -format=all -json > .\build\format-result.json
+& $exe -dir $src -out $dst -format=all -json > (Join-Path $demo 'format-result.json')
 
 # 只补充一位作者的新增文件
-& $exe -dir $src -out $dst -format=梧萱梦汐
+& $exe -dir $src -out $dst -format=慕容梧萱
 ```
 
-省略 `-out` 时使用源目录同级的 `<目录名>-Formatted`。路径不能相同或互相嵌套。重复执行会核验文件哈希，已有且内容一致的文件直接复用。遇到同名不同内容、旧包残留或归档损坏，先核对报错并选择干净的输出目录再整理。整理器不会自动删除已下架的旧包。详见[作者规则和预览范围](doc/README.md#预览能说明什么)。
+省略 `-out` 时使用源目录同级的 `<目录名>-Formatted`。路径不能相同或互相嵌套。重复执行会核验文件哈希，已有且内容一致的文件直接复用。遇到同名不同内容、旧包残留或归档损坏，先核对报错并选择干净的输出目录再整理。整理器不会自动删除已下架的旧包。详见[作者规则和预览范围](README.md#预览能说明什么)。
 
 服务模式下只传 `-dir` 时，直接提供指定目录中的资源。需要一边提供标准库、一边从原始库整理时，使用 `-dir <原始库> -out <标准库>` 启动，查询和下载指向标准库。HTTP 整理接口沿用启动参数指定的输入和输出，省略 `-out` 时按同级目录输出。不要同时用独立 CLI 进程和服务修改同一个输出库。
 
@@ -58,8 +63,8 @@ $base = 'http://127.0.0.1:8443'
 Invoke-RestMethod "$base/api/authors"
 Invoke-RestMethod "$base/api/versions"
 
-# 查询指定作者和版本。使用响应中的地址下载，可同时核对链接是否有效。
-$author = [uri]::EscapeDataString('慕容梧萱')
+# 联调样例库 $library 使用旧作者名。查询整理示例 $formatted 时改用慕容梧萱。
+$author = [uri]::EscapeDataString('慕容孤晴')
 $type = [uri]::EscapeDataString('植物MOD')
 $rows = Invoke-RestMethod "$base/api/mods?author=$author&ver=3.7&type=$type"
 $item = $rows | Where-Object file_name -eq 'MoneyStar.dll' | Select-Object -First 1
@@ -119,29 +124,35 @@ if ($item) {
         └── 其他/{MOD名称}/{MOD文件}
 ```
 
-四位作者的配套资料、高数羽衫的手动安装包、林秋鲑鱼的合集只保留在原始库。林秋鲑鱼、慕容梧萱和梧萱梦汐的独立前置框架也会跳过。整理器保留包内的插件、前置 DLL、配置和资源，按需从梧萱梦汐的同版本置顶目录补齐依赖。[各作者规则与统计口径](doc/README.md)适用于单个作者、全库整理和 HTTP 接口。
+四位作者的配套资料、高数羽衫的手动安装包、林秋鲑鱼的合集只保留在原始库。林秋鲑鱼、慕容梧萱和梧萱梦汐的独立前置框架也会跳过。整理器保留包内的插件、前置 DLL、配置和资源，按需从梧萱梦汐的同版本置顶目录补齐依赖。[各作者规则与统计口径](README.md)适用于单个作者、全库整理和 HTTP 接口。
 
 ## 项目结构
 
 ```
-pveRH-mod-server/
+cmd/server/
 ├── main.go           # 服务器入口 + API
 ├── mods_test.go      # 查询、筛选、嵌套路径和逐文件下载验证
 ├── format.go         # 整理计划、预览、统计
 ├── format_archive.go # ZIP、RAR 和条目路径
 ├── format_publish.go # 哈希核对、暂存和增量发布
-├── format_*.go       # 各作者规则和回归测试
-├── doc/
-│   ├── README.md
-│   ├── 项目介绍.md
-│   ├── 高数羽衫.md
-│   ├── 林秋鲑鱼.md
-│   ├── 慕容孤晴.md
-│   └── 梧萱梦汐.md
-├── go.mod
-└── go.sum
+└── format_*.go       # 各作者规则和回归测试
 ```
+
+[作者映射与历史样例](README.md)位于 `docs/server/`。两端共用根目录的 `go.mod`、`go.sum`、`internal/modlib` 和 `internal/archiveutil`，具体职责见[源码索引](../.project-map.md)。
 
 ## 构建环境
 
-使用 Go 1.27.4 或更高版本。服务端独立运行，无需 WebView2。首次构建需要获取 `go.mod` 中的 `golang.org/x/text` 和 `github.com/nwaples/rardecode/v2`。在类 Unix 系统上可执行 `go build -buildvcs=false -o pveRH-mod-server .`。
+使用 Go 1.27.4 或更高版本。服务端独立运行，无需 WebView2。首次构建需要获取 `go.mod` 中的 `golang.org/x/text` 和 `github.com/nwaples/rardecode/v2`。在 Linux 上从仓库根目录构建和运行，示例中的 `./library` 应为包含作者目录的示例库。
+
+```sh
+go build -buildvcs=false -o ./build/pveRH-mod-server ./cmd/server
+./build/pveRH-mod-server -dir ./library -listen 127.0.0.1:8443
+```
+
+从 Windows 交叉构建 Linux amd64 版本时，可以在 PowerShell 7 子进程中临时设置目标平台，避免影响后续管理器构建。
+
+```powershell
+pwsh -NoProfile -Command '$env:GOOS="linux"; $env:GOARCH="amd64"; $env:CGO_ENABLED="0"; go build -buildvcs=false -o ./build/pveRH-mod-server-linux-amd64 ./cmd/server'
+```
+
+在仓库根运行 `go test ./...` 检查两个入口和共享包。服务端单独回归可运行 `go test -count=1 ./cmd/server`。
