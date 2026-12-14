@@ -15,7 +15,7 @@
 - 本地和在线安装共用相对 `BepInEx/` 的路径规则。按 `package_id` 关联当前游戏的整包记录，移除时使用实际已安装项，保留共享依赖和备份。旧插件按 `plugins` 直属路径移除。卸载框架会连同插件和安装记录一起删除。
 - 验证安装、卸载和配置保存时，使用独立临时目录和示例文件。EXE 会读写旁边的 `config.json`。保护已有 `config.json`、`build/config.json`、根目录旧 EXE、`pveRH-mod-manager.exe~` 和游戏文件。`E:\Game\MOD`、`E:\Game\MOD-Formatted` 和 `D:\Downloads\PVERH-MOD-BACKUP` 只读。
 - 改列表时运行 `node --test tests/catalog.test.mjs`，再同时放入植物和僵尸，切换作者后比对点击项、请求体和实际文件。按钮使用当前行的原始 `item`，展示字段单独补全。改版本时分别检查指定版本和 `通用`。在线安装要从返回清单逐个核对内容、嵌套路径与刷新后的列表。覆盖下载中断、共享文件、旧插件和离线移除。
-- 在仓库根执行 `go test ./...` 和 `go build -buildvcs=false -ldflags="-H=windowsgui" -o .\build\pveRH-mod-manager.exe ./cmd/manager`。服务端用 `go build -buildvcs=false -o .\build\pveRH-mod-server.exe ./cmd/server`，Linux 构建见[服务端说明](docs/server/usage.md#构建环境)。根目录的 `pveRH-mod-manager.exe` 已被 Git 跟踪，常规验证使用单独输出目录。前端脚本可用 `node --check frontend/main.js` 检查语法。
+- 在仓库根执行 `go test ./...` 和 `go build -buildvcs=false -ldflags="-H=windowsgui" -o .\build\pveRH-mod-manager.exe ./cmd/manager`。服务端用 `go build -buildvcs=false -o .\build\pveRH-mod-server.exe ./cmd/server`，Linux 构建见[服务端说明](docs/server/usage.md#构建环境)。构建产物发布到 GitHub Releases，根目录的 `pveRH-mod-manager.exe` 已由 Git 忽略。前端脚本可用 `node --check frontend/main.js` 检查语法。
 - 改启动逻辑时在 Windows 验证主窗口能显示本地数据、关窗释放端口、再次启动成功。端口被占用时应提示原因，避免加载其他进程的页面。
 - 新增写文件的本地接口时用 `app.go` 中的 `handleWrite` 注册，按是否写盘判断，包括有写入行为的 GET。验证下载中关窗后文件内容仍然完整。
 - 若输出 `[no test files]`，说明没有执行 Go 测试用例。按本次改动补充实际操作或接口验证，区分文件已写入与游戏已成功加载。

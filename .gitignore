@@ -1,5 +1,6 @@
 # Build output
 config.json
+/pveRH-mod-manager.exe
 /pveRH-mod-server
 /pveRH-mod-server.exe
 /manager.exe

@@ -12,7 +12,7 @@
 
 ### Windows 管理器
 
-Windows 需要安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。已有运行时的机器可直接双击新版 EXE。自行构建时在仓库根目录执行以下命令。
+从 [Releases](https://github.com/zzcabc/pveRH-mod-manager/releases/latest) 下载 `pveRH-mod-manager.exe`。Windows 需要安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。已有运行时的机器可直接双击新版 EXE。自行构建时在仓库根目录执行以下命令。
 
 ```powershell
 # 构建到独立目录
@@ -26,7 +26,7 @@ go build -buildvcs=false -ldflags="-H=windowsgui" -o .\build\pveRH-mod-manager.e
 
 启动时若提示端口占用，先确认是否已有管理器在运行。若提示缺少运行时，请安装或修复 WebView2 Runtime。WebView2 用户数据保存在 `%LOCALAPPDATA%\pveRH-mod-manager\WebView2`，游戏配置保存在 EXE 旁。
 
-上面的启动命令会使用 `build/config.json`。请保留现有配置、根目录跟踪的旧 EXE 及 `pveRH-mod-manager.exe~` 备份。新版读取自身所在目录的 `config.json`，首次运行缺少该文件时会创建默认配置。沿用旧设置时，在首次启动前将原配置复制到尚无配置的新 EXE 目录。只使用本机样例时请看[临时联调环境](docs/07_integration_guide.md#准备临时环境)。
+上面的启动命令会使用 `build/config.json`。新版读取自身所在目录的 `config.json`，首次运行缺少该文件时会创建默认配置。沿用旧设置时，请先备份原配置，再在首次启动前将它复制到尚无配置的新 EXE 目录。只使用本机样例时请看[临时联调环境](docs/07_integration_guide.md#准备临时环境)。
 
 `-buildvcs=false` 省略 Git 版本信息。调试时去掉 `-ldflags="-H=windowsgui"` 可在终端查看日志。需要精简桌面构建产物时可使用以下命令。
 
