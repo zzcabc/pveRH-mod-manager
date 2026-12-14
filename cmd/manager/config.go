@@ -1,7 +1,6 @@
 package main
 
 import (
-	"embed"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,10 +8,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-)
 
-//go:embed gamefile.json
-var embeddedGameFile embed.FS
+	assets "pveRH-mod-manager"
+)
 
 // ===== 数据结构 =====
 
@@ -136,7 +134,7 @@ func LoadGameFileManifest() (*GameFileManifest, error) {
 	}
 
 	// 3. 从嵌入的文件读取（保证打包后始终可用）
-	data, err = embeddedGameFile.ReadFile(gamefileFileName)
+	data, err = assets.Files.ReadFile(gamefileFileName)
 	if err != nil {
 		return nil, fmt.Errorf("未找到 %s 文件（磁盘和嵌入均缺失）", gamefileFileName)
 	}

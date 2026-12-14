@@ -1,7 +1,6 @@
 package main
 
 import (
-	"embed"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -9,10 +8,9 @@ import (
 	"net/http"
 	"os/exec"
 	"sync"
-)
 
-//go:embed frontend/*
-var frontend embed.FS
+	assets "pveRH-mod-manager"
+)
 
 // ===== 应用状态 =====
 
@@ -23,7 +21,7 @@ var appCfg *Config
 // StartServer 先绑定本地端口，再在当前线程启动管理器界面。
 func StartServer(cfg *Config) error {
 	// 前端静态文件
-	frontendFS, err := fs.Sub(frontend, "frontend")
+	frontendFS, err := fs.Sub(assets.Files, "frontend")
 	if err != nil {
 		return fmt.Errorf("加载前端文件失败: %w", err)
 	}
