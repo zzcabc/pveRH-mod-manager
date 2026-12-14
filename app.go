@@ -320,7 +320,26 @@ func handleOnlineMods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fmt.Printf("[在线] MOD: ver=%q author=%q type=%q → %d 个\n", ver, author, modType, len(mods))
-	writeJSON(w, mods)
+	// 本地生成统一标识，旧服务器的单文件条目也能对应本机的安装记录。
+	type onlineItem struct {
+		ServerModInfo
+		PackageID    string   `json:"package_id"`
+		InstallPaths []string `json:"install_paths,omitempty"`
+	}
+	var rows []onlineItem
+	for _, mod := range mods {
+		row := onlineItem{ServerModInfo: mod, PackageID: packageID(mod.localItem())}
+		if mod.Files != nil {
+			paths, err := mod.installPaths()
+			if err != nil {
+				fmt.Printf("[在线] 跳过无效的包 %s: %v\n", mod.NameCN, err)
+				continue
+			}
+			row.InstallPaths = paths
+		}
+		rows = append(rows, row)
+	}
+	writeJSON(w, rows)
 }
 
 func handleOnlineInstall(w http.ResponseWriter, r *http.Request) {

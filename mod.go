@@ -3,9 +3,11 @@ package main
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // ===== MOD 模型 =====
@@ -18,12 +20,27 @@ type LocalModItem struct {
 	Version     string   `json:"version"`
 	Category    string   `json:"category"` // 植物MOD / 僵尸MOD / ...
 	SourcePath  string   `json:"source_path"`
-	DllNames    []string `json:"dll_names"` // MOD 包含的 dll 文件名
+	DllNames    []string `json:"dll_names"`            // MOD 包含的 dll 文件名
+	PackageID   string   `json:"package_id,omitempty"` // 受管理的整包标识
+	GamePath    string   `json:"game_path,omitempty"`
+	Files       []string `json:"files,omitempty"` // 受管理包内相对 BepInEx 的文件路径
 }
 
 // ===== MOD 类别 =====
 
 var modCategories = []string{"植物MOD", "僵尸MOD", "皮肤MOD", "关卡", "其他"}
+
+// 已安装列表由安装记录和旧插件目录两部分组成，整个扫描期间不能切换磁盘状态。
+var modsMu sync.Mutex
+
+func isFrameworkDLL(name string) bool {
+	switch strings.ToLower(name) {
+	case "customizelib.bepinex.dll", "customizelib.bepinex.new.dll", "mengxilib.bepinex.dll",
+		"il2cppinterop.common.dll", "il2cppinterop.runtime.dll", "hengmingmodslib.dll":
+		return true
+	}
+	return false
+}
 
 // ===== 本地 MOD 扫描 =====
 
@@ -86,6 +103,14 @@ func ScanLocalMods(modPath string, version string) (map[string][]LocalModItem, e
 					}
 
 					modPath := filepath.Join(catPath, modDir.Name())
+					files, err := localPackageFiles(modPath)
+					if err != nil {
+						fmt.Printf("[MOD] 跳过无法读取的包 %s: %v\n", modPath, err)
+						continue
+					}
+					if len(files) == 0 {
+						continue
+					}
 					item := LocalModItem{
 						DirName:     modDir.Name(),
 						DisplayName: ParseDisplayName(modDir.Name()),
@@ -93,8 +118,23 @@ func ScanLocalMods(modPath string, version string) (map[string][]LocalModItem, e
 						Version:     extractedVer,
 						Category:    cat,
 						SourcePath:  modPath,
-						DllNames:    GetModDllNames(modPath),
 					}
+					item.PackageID = packageID(item)
+					for target := range files {
+						item.Files = append(item.Files, target)
+						if isPluginDLL(target) {
+							item.DllNames = append(item.DllNames, path.Base(target))
+						}
+					}
+					sort.Strings(item.Files)
+					// 列表用第一个 DLL 代表整个包，公共依赖排在实际插件之后。
+					sort.Slice(item.DllNames, func(i, j int) bool {
+						a, b := item.DllNames[i], item.DllNames[j]
+						if isFrameworkDLL(a) != isFrameworkDLL(b) {
+							return !isFrameworkDLL(a)
+						}
+						return a < b
+					})
 					result[cat] = append(result[cat], item)
 				}
 			}
@@ -114,198 +154,148 @@ func ScanLocalMods(modPath string, version string) (map[string][]LocalModItem, e
 	return result, nil
 }
 
-// ScanInstalledMods 扫描游戏目录 BepInEx/plugins 中已安装的 MOD
-// 返回按类别分组的映射（类别通过子目录名推断）
+// ScanInstalledMods 每个受管理包只显示一次，未纳入记录的旧插件仍按原路径列出。
 func ScanInstalledMods(gamePath string) (map[string][]LocalModItem, error) {
+	modsMu.Lock()
+	defer modsMu.Unlock()
+	return scanInstalled(gamePath)
+}
+
+func scanInstalled(gamePath string) (map[string][]LocalModItem, error) {
 	result := make(map[string][]LocalModItem)
 	for _, cat := range modCategories {
 		result[cat] = []LocalModItem{}
 	}
-
+	packages, err := managedPackages(gamePath)
+	if err != nil {
+		return nil, err
+	}
+	covered := coveredPluginEntries(packages)
+	for _, item := range packages {
+		result[item.Category] = append(result[item.Category], item)
+	}
 	pluginsPath := filepath.Join(gamePath, "BepInEx", "plugins")
-	if !DirExists(pluginsPath) {
+	entries, err := os.ReadDir(pluginsPath)
+	if os.IsNotExist(err) {
 		return result, nil
 	}
-
-	entries, err := os.ReadDir(pluginsPath)
 	if err != nil {
 		return nil, fmt.Errorf("读取 plugins 目录失败: %w", err)
 	}
-
-	// 已知的框架级 DLL（非 MOD），跳过
-	frameworkDlls := map[string]bool{
-		"customizelib.bepinex.dll":  true,
-		"il2cppinterop.common.dll":  true,
-		"il2cppinterop.runtime.dll": true,
-		"hengmingmodslib.dll":       true,
-	}
-
 	for _, entry := range entries {
-		var modName string
-		var modPath string
-
-		if entry.IsDir() {
-			modName = entry.Name()
-			modPath = filepath.Join(pluginsPath, modName)
-		} else {
-			// 单独的 dll 文件也视为一个 MOD
-			name := entry.Name()
-			if !strings.HasSuffix(strings.ToLower(name), ".dll") {
+		name := entry.Name()
+		if covered[strings.ToLower(name)] || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if !entry.IsDir() {
+			if !strings.EqualFold(filepath.Ext(name), ".dll") || isFrameworkDLL(name) {
 				continue
 			}
-			if frameworkDlls[strings.ToLower(name)] {
-				continue
-			}
-			modName = strings.TrimSuffix(name, ".dll")
-			modName = strings.TrimSuffix(modName, ".DLL")
-			modPath = filepath.Join(pluginsPath, name)
+			name = strings.TrimSuffix(name, filepath.Ext(name))
 		}
-
-		category := guessCategory(modName)
-
-		item := LocalModItem{
-			DirName:     modName,
-			DisplayName: ParseDisplayName(modName),
-			Author:      "",
-			Version:     "",
-			Category:    category,
-			SourcePath:  modPath,
-		}
-
-		result[category] = append(result[category], item)
+		category := guessCategory(name)
+		result[category] = append(result[category], LocalModItem{
+			DirName: name, DisplayName: ParseDisplayName(name), Category: category,
+			SourcePath: filepath.Join(pluginsPath, entry.Name()),
+		})
 	}
-
 	return result, nil
+}
+
+// 旧插件按 plugins 直属条目移除，不能连带删除包内文件或刚还原的原件。
+func coveredPluginEntries(packages []LocalModItem) map[string]bool {
+	covered := make(map[string]bool)
+	for _, item := range packages {
+		for _, file := range item.Files {
+			if dir, sub, ok := strings.Cut(file, "/"); ok && strings.EqualFold(dir, "plugins") {
+				top, _, _ := strings.Cut(sub, "/")
+				covered[strings.ToLower(top)] = true
+			}
+		}
+	}
+	return covered
 }
 
 // ===== MOD 操作 =====
 
-// InstallLocalMod 安装本地 MOD 到游戏目录
-// 复制 .dll 文件直接到 BepInEx/plugins/（BepInEx 加载要求）
+// InstallLocalMod 安装完整本地目录，记录与在线安装一致的归属信息。
 func InstallLocalMod(item LocalModItem, gamePath string) error {
-	gameBepInEx := filepath.Join(gamePath, "BepInEx")
-	gamePlugins := filepath.Join(gameBepInEx, "plugins")
-	if err := os.MkdirAll(gamePlugins, 0755); err != nil {
-		return fmt.Errorf("创建 plugins 目录失败: %w", err)
-	}
-
-	modBepInEx := filepath.Join(item.SourcePath, "BepInEx")
-	if DirExists(modBepInEx) {
-		// 复制 core/ 文件到游戏 BepInEx/core/
-		modCore := filepath.Join(modBepInEx, "core")
-		if DirExists(modCore) {
-			fmt.Printf("  复制 core: %s\n", item.DisplayName)
-			if err := CopyDir(modCore, filepath.Join(gameBepInEx, "core")); err != nil {
-				return fmt.Errorf("复制 core 失败: %w", err)
-			}
-		}
-		// 复制 plugins/*.dll 直接到游戏 plugins/（不建子目录）
-		modPlugins := filepath.Join(modBepInEx, "plugins")
-		if DirExists(modPlugins) {
-			entries, err := os.ReadDir(modPlugins)
-			if err != nil {
-				return fmt.Errorf("读取 MOD plugins 失败: %w", err)
-			}
-			for _, e := range entries {
-				if e.IsDir() {
-					continue
-				}
-				src := filepath.Join(modPlugins, e.Name())
-				dst := filepath.Join(gamePlugins, e.Name())
-				fmt.Printf("  复制: %s → plugins/%s\n", item.DisplayName, e.Name())
-				if err := copyFile(src, dst); err != nil {
-					return fmt.Errorf("复制 %s 失败: %w", e.Name(), err)
-				}
-			}
-		}
-		return nil
-	}
-
-	// 无 BepInEx 结构：复制整个 MOD 目录下所有文件到 plugins/ 子目录或直接放 dll
-	entries, err := os.ReadDir(item.SourcePath)
+	files, err := localPackageFiles(item.SourcePath)
 	if err != nil {
 		return fmt.Errorf("读取 MOD 目录失败: %w", err)
 	}
-	hasDll := false
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		if strings.HasSuffix(strings.ToLower(e.Name()), ".dll") {
-			hasDll = true
-			src := filepath.Join(item.SourcePath, e.Name())
-			dst := filepath.Join(gamePlugins, e.Name())
-			fmt.Printf("  复制: %s → plugins/%s\n", item.DisplayName, e.Name())
-			if err := copyFile(src, dst); err != nil {
-				return fmt.Errorf("复制 %s 失败: %w", e.Name(), err)
-			}
-		}
+	item.DirName = filepath.Base(item.SourcePath)
+	if item.DisplayName == "" {
+		item.DisplayName = ParseDisplayName(item.DirName)
 	}
-	if !hasDll {
-		// 无 dll 文件，整目录复制
-		dst := filepath.Join(gamePlugins, item.DirName)
-		fmt.Printf("  复制目录: %s → %s\n", item.DisplayName, dst)
-		return CopyDir(item.SourcePath, dst)
-	}
-	return nil
+	return installPackage(gamePath, item, files)
 }
 
-// GetModDllNames 获取 MOD 包含的 dll 文件名列表（用于安装状态检测）
 func GetModDllNames(sourcePath string) []string {
 	var names []string
-	modBepInEx := filepath.Join(sourcePath, "BepInEx")
-	searchDir := modBepInEx
-	if !DirExists(modBepInEx) {
-		searchDir = sourcePath
-	}
-
-	// 查找 plugins/ 子目录下的 dll
-	if pluginsDir := filepath.Join(searchDir, "plugins"); DirExists(pluginsDir) {
-		entries, _ := os.ReadDir(pluginsDir)
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".dll") {
-				names = append(names, e.Name())
-			}
-		}
-	} else {
-		// 直接在目录下找 dll
-		entries, _ := os.ReadDir(searchDir)
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".dll") {
-				names = append(names, e.Name())
-			}
+	files, _ := localPackageFiles(sourcePath)
+	for file := range files {
+		if isPluginDLL(file) {
+			names = append(names, path.Base(file))
 		}
 	}
+	sort.Strings(names)
 	return names
 }
 
-// IsModInstalled 判断 MOD 是否已安装（通过检测其 dll 文件是否存在）
 func IsModInstalled(sourcePath, gamePath string) bool {
-	dlls := GetModDllNames(sourcePath)
-	if len(dlls) == 0 {
+	files, err := localPackageFiles(sourcePath)
+	if err != nil || len(files) == 0 {
 		return false
 	}
-	pluginsDir := filepath.Join(gamePath, "BepInEx", "plugins")
-	for _, dll := range dlls {
-		if FileExists(filepath.Join(pluginsDir, dll)) {
-			return true
+	for name := range files {
+		if !FileExists(filepath.Join(gamePath, "BepInEx", filepath.FromSlash(name))) {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
-// UninstallMod 卸载单个 MOD（直接删除 SourcePath 指向的目录）
 func UninstallMod(item LocalModItem) error {
-	if !PathExists(item.SourcePath) {
-		return fmt.Errorf("MOD 路径不存在: %s", item.SourcePath)
+	modsMu.Lock()
+	defer modsMu.Unlock()
+	if item.PackageID != "" {
+		return removePackage(item)
 	}
-
-	fmt.Printf("卸载 MOD: %s (%s)\n", item.DisplayName, item.SourcePath)
-	return RemovePath(item.SourcePath)
+	// 兼容历史条目。重新核对它仍是列表中可单独移除的旧插件，避免旧页面误删整包内容。
+	plugins := filepath.Dir(item.SourcePath)
+	bep := filepath.Dir(plugins)
+	if !strings.EqualFold(filepath.Base(plugins), "plugins") || !strings.EqualFold(filepath.Base(bep), "BepInEx") {
+		return fmt.Errorf("不是有效的已安装插件路径，请刷新列表")
+	}
+	rows, err := scanInstalled(filepath.Dir(bep))
+	if err != nil {
+		return err
+	}
+	for _, entries := range rows {
+		for _, actual := range entries {
+			if actual.PackageID == "" && actual.SourcePath == item.SourcePath {
+				return RemovePath(actual.SourcePath)
+			}
+		}
+	}
+	return fmt.Errorf("该插件已被移除或属于整包，请刷新列表")
 }
 
-// UninstallAllMods 卸载游戏目录下的全部 MOD（清空 BepInEx/plugins）
+// UninstallAllMods 先按清单移除受管理包，其余旧插件沿用原有的清理方式。
 func UninstallAllMods(gamePath string) error {
+	modsMu.Lock()
+	defer modsMu.Unlock()
+	packages, err := managedPackages(gamePath)
+	if err != nil {
+		return err
+	}
+	covered := coveredPluginEntries(packages)
+	for _, item := range packages {
+		if err := removePackage(item); err != nil {
+			return err
+		}
+	}
 	pluginsPath := filepath.Join(gamePath, "BepInEx", "plugins")
 	if !DirExists(pluginsPath) {
 		return nil
@@ -319,6 +309,9 @@ func UninstallAllMods(gamePath string) error {
 	}
 
 	for _, entry := range entries {
+		if covered[strings.ToLower(entry.Name())] {
+			continue
+		}
 		itemPath := filepath.Join(pluginsPath, entry.Name())
 		if err := RemovePath(itemPath); err != nil {
 			return fmt.Errorf("删除 %s 失败: %w", entry.Name(), err)

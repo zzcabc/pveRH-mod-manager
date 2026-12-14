@@ -114,49 +114,19 @@ func Unzip(src, dst string) error {
 	}
 	defer reader.Close()
 
-	if err := os.MkdirAll(dst, 0755); err != nil {
-		return fmt.Errorf("创建解压目标目录失败: %w", err)
+	// 框架、修改器和 MOD 的写入使用同一把锁，先检查全部重合文件再解压。
+	modsMu.Lock()
+	defer modsMu.Unlock()
+	_, err = os.Lstat(filepath.Join(dst, "BepInEx", packageStoreDir))
+	if os.IsNotExist(err) {
+		return extractArchive(dst, reader.File, nil)
 	}
-
-	for _, f := range reader.File {
-		targetPath := filepath.Join(dst, f.Name)
-
-		// Zip Slip 防护
-		absDst, _ := filepath.Abs(dst)
-		absTarget, _ := filepath.Abs(targetPath)
-		if !strings.HasPrefix(absTarget, absDst) {
-			continue
-		}
-
-		if f.FileInfo().IsDir() {
-			os.MkdirAll(targetPath, f.FileInfo().Mode())
-			continue
-		}
-
-		if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-			return fmt.Errorf("创建目录失败: %w", err)
-		}
-
-		srcFile, err := f.Open()
-		if err != nil {
-			return fmt.Errorf("打开 zip 内文件失败: %w", err)
-		}
-
-		dstFile, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, f.FileInfo().Mode())
-		if err != nil {
-			srcFile.Close()
-			return fmt.Errorf("创建解压文件失败: %w", err)
-		}
-
-		_, err = io.Copy(dstFile, srcFile)
-		srcFile.Close()
-		dstFile.Close()
-		if err != nil {
-			return fmt.Errorf("解压写入失败: %w", err)
-		}
+	if err != nil {
+		return err
 	}
-
-	return nil
+	return editPackages(dst, false, func(tx *packageEdit) error {
+		return extractArchive(dst, reader.File, tx)
+	})
 }
 
 // RemovePath 删除文件或目录（目录则递归删除）

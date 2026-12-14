@@ -49,6 +49,8 @@ func InstallBepInEx(gamePath string, modPaths []string) error {
 // UninstallBepInEx 卸载 BepInEx
 // 保留 GameFile 白名单内容，删除 BepInEx 清单内容
 func UninstallBepInEx(gamePath string) error {
+	modsMu.Lock()
+	defer modsMu.Unlock()
 	manifest, err := LoadGameFileManifest()
 	if err != nil {
 		return err
