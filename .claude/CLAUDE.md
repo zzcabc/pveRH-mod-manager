@@ -6,6 +6,6 @@
 
 # 开发环境
 
-GO_VERSION: 1.25.4
+GO_VERSION: 1.27.4
 GO_PATH: D:\JavaIDE\Go
 MOD_PATH: D:\Downloads\PVERH-MOD
