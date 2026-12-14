@@ -1,6 +1,15 @@
 # Build output
-pveRH-mod-manager.exe
 config.json
+/pveRH-mod-server
+/pveRH-mod-server.exe
+/manager.exe
+/server.exe
+/manager
+/server
+*.test
+*.out
+go.work
+go.work.sum
 
 # IDE
 .idea/

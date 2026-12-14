@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sort"
 	"strings"
+
+	assets "pveRH-mod-manager"
+	"pveRH-mod-manager/internal/modlib"
 )
 
 // ===== 数据结构 =====
@@ -39,14 +40,6 @@ const (
 	gamefileFileName = "gamefile.json"
 	defaultServerURL = "https://pvzrh.zhaocheng.cc:8443"
 )
-
-// 版本目录名正则：匹配 作者-版本、裸版本号、作者-通用
-var versionDirPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`^.+?-(\d+\.\d+(?:\.\d+)?)$`), // 高数羽衫-3.7
-	regexp.MustCompile(`^(\d+\.\d+(?:\.\d+)?)$`),     // 3.7
-}
-
-var genericPattern = regexp.MustCompile(`^.+?-通用$`)
 
 // ===== 配置读写 =====
 
@@ -108,23 +101,36 @@ func createDefaultConfig(path string) (*Config, error) {
 	return cfg, nil
 }
 
-// LoadGameFileManifest 读取项目内置的 gamefile.json
+// LoadGameFileManifest 读取 gamefile.json
+// 优先从程序目录的磁盘文件读取（允许用户覆盖），其次从嵌入的文件读取
 func LoadGameFileManifest() (*GameFileManifest, error) {
-	// 优先从程序目录读取
-	path := filepath.Join(exeDir(), gamefileFileName)
-	if !FileExists(path) {
-		// 开发时从当前目录读取
-		path = gamefileFileName
-		if !FileExists(path) {
-			return nil, fmt.Errorf("未找到 %s 文件", gamefileFileName)
+	var data []byte
+	var err error
+
+	// 1. 优先读取程序目录中的磁盘文件（允许用户自定义覆盖）
+	diskPath := filepath.Join(exeDir(), gamefileFileName)
+	if FileExists(diskPath) {
+		data, err = os.ReadFile(diskPath)
+		if err == nil {
+			goto parse
 		}
 	}
 
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("读取 %s 失败: %w", gamefileFileName, err)
+	// 2. 尝试当前工作目录（开发场景）
+	if FileExists(gamefileFileName) {
+		data, err = os.ReadFile(gamefileFileName)
+		if err == nil {
+			goto parse
+		}
 	}
 
+	// 3. 从嵌入的文件读取（保证打包后始终可用）
+	data, err = assets.Files.ReadFile(gamefileFileName)
+	if err != nil {
+		return nil, fmt.Errorf("未找到 %s 文件（磁盘和嵌入均缺失）", gamefileFileName)
+	}
+
+parse:
 	var manifest GameFileManifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return nil, fmt.Errorf("解析 %s 失败: %w", gamefileFileName, err)
@@ -137,47 +143,7 @@ func LoadGameFileManifest() (*GameFileManifest, error) {
 
 // DetectVersions 扫描所有 mod_path 目录，提取可用的游戏版本号列表
 func DetectVersions(modPaths []string) []string {
-	versionSet := make(map[string]bool)
-
-	for _, modPath := range modPaths {
-		if !DirExists(modPath) {
-			continue
-		}
-
-		authorDirs, err := os.ReadDir(modPath)
-		if err != nil {
-			continue
-		}
-
-		for _, authorDir := range authorDirs {
-			if !authorDir.IsDir() {
-				continue
-			}
-
-			versionDirs, err := os.ReadDir(filepath.Join(modPath, authorDir.Name()))
-			if err != nil {
-				continue
-			}
-
-			for _, verDir := range versionDirs {
-				if !verDir.IsDir() {
-					continue
-				}
-
-				ver := ExtractVersion(verDir.Name())
-				if ver != "" {
-					versionSet[ver] = true
-				}
-			}
-		}
-	}
-
-	versions := make([]string, 0, len(versionSet))
-	for v := range versionSet {
-		versions = append(versions, v)
-	}
-	sort.Strings(versions)
-
+	versions, _ := modlib.Local.Versions(modPaths...)
 	return versions
 }
 
@@ -186,31 +152,13 @@ func DetectVersions(modPaths []string) []string {
 // "3.6.1" → "3.6.1"
 // "高数羽衫-通用" → "通用"
 func ExtractVersion(dirName string) string {
-	if genericPattern.MatchString(dirName) {
-		return "通用"
-	}
-
-	for _, pattern := range versionDirPatterns {
-		matches := pattern.FindStringSubmatch(dirName)
-		if len(matches) >= 2 {
-			return matches[1]
-		}
-	}
-
-	return ""
+	return modlib.Local.Version("", dirName)
 }
 
 // MatchVersionDir 判断版本目录名是否匹配目标版本
 // 匹配逻辑：版本目录的版本号 == 目标版本，或者版本目录为"通用"
 func MatchVersionDir(dirName, targetVersion string) bool {
-	ver := ExtractVersion(dirName)
-	if ver == "" {
-		return false
-	}
-	if ver == "通用" {
-		return true
-	}
-	return ver == targetVersion
+	return modlib.Local.MatchesVersion(ExtractVersion(dirName), targetVersion)
 }
 
 // ===== 辅助函数 =====
