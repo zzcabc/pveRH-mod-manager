@@ -121,7 +121,7 @@ node --test tests/catalog.test.mjs
 
 ## 配置文件
 
-首次运行自动生成 `config.json`，游戏和 MOD 目录数组默认为空。下例展示添加演示目录、连接本机资源服务后的配置。`server_url` 可在页面上修改，缺省或为空时回填 `https://pvzrh.zhaocheng.cc:8443`。`download_path` 当前未用于在线安装。
+首次运行自动生成 `config.json`，游戏和 MOD 目录数组默认为空。下例展示添加演示目录、连接本机资源服务后的配置。`server_url` 可在页面上修改。已有非空值时继续使用该值，缺省或为空时使用 `https://pvzrhmod.zhaocheng.cc:8443`。`download_path` 当前未用于在线安装。
 
 ```json
 {

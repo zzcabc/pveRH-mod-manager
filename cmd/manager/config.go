@@ -38,7 +38,7 @@ type GameFileManifest struct {
 const (
 	configFileName   = "config.json"
 	gamefileFileName = "gamefile.json"
-	defaultServerURL = "https://pvzrh.zhaocheng.cc:8443"
+	defaultServerURL = "https://pvzrhmod.zhaocheng.cc:8443"
 )
 
 // ===== 配置读写 =====
